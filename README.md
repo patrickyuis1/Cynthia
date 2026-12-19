@@ -15,7 +15,7 @@ A daily gym plan for someone getting back into fitness: 4-5 sessions a week, abo
 Rest days and the optional bonus session never break the streak or count against adherence.
 
 ## Start date
-Each profile picks its start date when added (default: the coming Monday). The weekly pattern starts from that day.
+Each profile picks its start date when added (default: today). The weekly pattern starts from that day.
 
 ## Put it online (GitHub Pages)
 Upload the **contents** of this folder to a repo (including index.html, sw.js and manifest.webmanifest), then Settings > Pages > Deploy from a branch > main / root.

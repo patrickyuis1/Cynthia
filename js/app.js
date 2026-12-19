@@ -75,12 +75,7 @@
   /* ---------------- calendar: the plan laid out from this profile's start date ---------------- */
   const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   let CAL_WEEKS = [], DAY_INDEX = {}, FLAT_DATES = [], PROGRAM_START = '', PROGRAM_END = '';
-  function nextMonday(){
-    const d = new Date();
-    const add = (8 - d.getDay()) % 7;           // today if Monday, else the coming Monday
-    d.setDate(d.getDate() + add);
-    return toISO(d);
-  }
+  function nextMonday(){ return todayISO(); }   // new plans start today, so day 1 is whenever she begins
   function activeStart(){
     const p = loadProfiles().find(x => x.id === getActiveProfileId());
     return (p && /^\d{4}-\d{2}-\d{2}$/.test(p.start || '')) ? p.start : nextMonday();
