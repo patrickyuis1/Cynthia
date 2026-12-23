@@ -7,6 +7,7 @@ A daily gym plan for someone getting back into fitness: 4-5 sessions a week, abo
 - **Week:** Legs & Glutes, Upper Body, Class Day (Tabata/HIIT), Full Body + Tabata, an optional bonus Cardio & Core day, an easy-movement day and a rest day.
 - **Every exercise:** step-by-step instructions, easier/harder options, a log (weight, reps, time) and an optional demo video link.
 - **Swap exercise:** under every exercise. Pick a similar one (machine busy?) - sets, reps and tick stay put. Undo any time.
+- **Add a session:** on any day, add one of the plan's workouts or your own activity on top. It counts once ticked and never changes the planned session.
 - **Move sessions around, own session, holiday mode, progress charts, backup/restore** - same as the other Daily apps.
 - **Eat tab:** plate guide, protein range from her weight, around-workout and hydration tips.
 - **Mobility tab:** warm-up, cool-down and rest-day reset with animated moves.

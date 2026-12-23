@@ -2,7 +2,7 @@
    opens with no signal. Online: always fetches the latest files (and
    refreshes the copy); if the network is slow or missing, serves the copy.
    Bump VERSION whenever files change so old copies are cleared. */
-const VERSION = 'fit-daily-v3';
+const VERSION = 'fit-daily-v4';
 const SHELL = [
   './',
   'index.html',

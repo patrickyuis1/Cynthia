@@ -26,6 +26,8 @@ const GUIDE = {
     { h: "Life happens", p: [
       "Move sessions around: tap Move sessions around this week.",
       "Did your own workout? Tap Doing my own session today instead and it counts as done.",
+      "Want to do more? Tap + Add a session on any day. Pick a workout from your plan, or type your own, like a walk or a swim.",
+      "Added sessions count once ticked off. They never change what was planned.",
       "Away or ill? Mark the day as Holiday Mode and your streak is safe.",
       "Every fourth week is a lighter Recharge week - that's on purpose." ] },
     { h: "Look after yourself", p: [

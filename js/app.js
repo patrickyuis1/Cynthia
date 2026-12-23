@@ -17,6 +17,7 @@
   const OWN_KEY = 'fitOwn_v1';
   const SWAPEX_KEY = 'fitExSwaps_v1';
   const GUIDE_KEY = 'fitGuideSeen_v1';
+  const EXTRA_KEY = 'fitExtra_v1';
 
   function escapeHtml(s){
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -45,7 +46,7 @@
   }
   function deleteProfile(id){
     saveProfiles(loadProfiles().filter(p => p.id !== id));
-    [STORAGE_KEY, DAYORDER_KEY, EXLOG_KEY, HOLIDAY_KEY, OWN_KEY, SWAPEX_KEY, GUIDE_KEY, 'fitEatSettings_v1'].forEach(base => {
+    [STORAGE_KEY, DAYORDER_KEY, EXLOG_KEY, HOLIDAY_KEY, OWN_KEY, SWAPEX_KEY, GUIDE_KEY, EXTRA_KEY, 'fitEatSettings_v1'].forEach(base => {
       try { localStorage.removeItem(nsKey(base, id)); } catch(e){}
     });
     if (getActiveProfileId() === id) setActiveProfileId(null);
@@ -299,6 +300,57 @@
   }
 
 
+  /* ---------------- persistence: added sessions ---------------- */
+  // { date: [ { id, type, title, blocks, ticks:{i:true}, note, mins } ] }
+  // Extras sit alongside the planned session and stay on the date they were added.
+  // The planned session's own ticks, swaps and order are never touched.
+  function loadExtras(){
+    try { return JSON.parse(localStorage.getItem(nsKey(EXTRA_KEY))) || {}; }
+    catch(e){ return {}; }
+  }
+  function saveExtras(o){
+    try { localStorage.setItem(nsKey(EXTRA_KEY), JSON.stringify(o)); } catch(e){}
+  }
+  function extrasOn(dateStr){ return loadExtras()[dateStr] || []; }
+  function addExtra(dateStr, extra){
+    const o = loadExtras();
+    if (!o[dateStr]) o[dateStr] = [];
+    extra.id = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+    extra.ticks = {};
+    o[dateStr].push(extra);
+    saveExtras(o);
+    return extra.id;
+  }
+  function updateExtra(dateStr, id, change){
+    const o = loadExtras();
+    const x = (o[dateStr] || []).find(e => e.id === id);
+    if (!x) return;
+    change(x);
+    saveExtras(o);
+  }
+  function removeExtra(dateStr, id){
+    const o = loadExtras();
+    o[dateStr] = (o[dateStr] || []).filter(e => e.id !== id);
+    if (!o[dateStr].length) delete o[dateStr];
+    saveExtras(o);
+  }
+  // The blocks to show for an added session (own activities have none).
+  function extraBlocks(x){
+    return (x.blocks || []).map(b => {
+      // keep every position (ticks are stored by position), even if an exercise ever goes
+      if (b.ex && !EXLIB[b.ex]) return { name: 'Exercise no longer in the app', pattern: 'rest', prescription: '', detail: '' };
+      const full = Exercises.resolve(b);
+      return (b.orig && EXLIB[b.orig]) ? Object.assign(full, { swappedFrom: EXLIB[b.orig].name }) : full;
+    });
+  }
+  function isExtraDone(x){
+    if (x.type === 'own') return !!(x.ticks && x.ticks[0]);
+    const blocks = extraBlocks(x);
+    const idxs = blocks.map((b, i) => i).filter(i => !isNote(blocks[i]));
+    return idxs.length > 0 && idxs.every(i => x.ticks && x.ticks[i]);
+  }
+  function doneExtras(dateStr){ return extrasOn(dateStr).filter(isExtraDone).length; }
+
   /* ---------------- block helpers ---------------- */
   function isNote(b){ return b.pattern === 'rest' && b.prescription === ''; }
   function checkableIndices(content){
@@ -513,7 +565,8 @@
     // This week: training days done vs planned (rest days don't count).
     const trainDays = week.days.filter(d => countsAsPlanned(d.date));
     const doneDays = trainDays.filter(d => isDayComplete(d.date)).length;
-    document.getElementById('adherenceStat').textContent = `This week: ${doneDays} / ${trainDays.length} sessions`;
+    const extra = week.days.reduce((n, d) => n + doneExtras(d.date), 0);
+    document.getElementById('adherenceStat').innerHTML = `This week: ${doneDays} / ${trainDays.length} sessions${extra ? `<span class="extra-line">+${extra} extra</span>` : ''}`;
   }
 
   function renderWeekRail(){
@@ -532,8 +585,10 @@
       btn.className = `week-dot type-${content.sessionType} ${done?'done':''} ${partial?'partial':''} ${onHoliday?'holiday':''} ${content.optional?'is-optional':''} ${realDate===real?'is-today':''} ${realDate===viewDate?'is-viewing':''}`;
       if (partial) btn.style.setProperty('--pct', pct + '%');
       btn.innerHTML = `<span class="wd-letter">${slot.dayName.slice(0,3)}</span><span class="wd-ring">${onHoliday ? '⛱' : fromISO(realDate).getDate()}</span><span class="wd-flag">${realDate===real ? 'Today' : ''}</span>`;
+      const extraCount = extrasOn(realDate).length;
+      if (extraCount) btn.classList.add('has-extra', doneExtras(realDate) === extraCount ? 'extra-done' : 'extra-open');
       if (realDate === viewDate) btn.setAttribute('aria-current', 'date');
-      btn.setAttribute('aria-label', `${slot.dayName} ${fmtShort(realDate)}${onHoliday?' - holiday mode':(done?' - complete':'')}`);
+      btn.setAttribute('aria-label', `${slot.dayName} ${fmtShort(realDate)}${onHoliday?' - holiday mode':(done?' - complete':'')}${extraCount?' - has an added session':''}`);
       btn.addEventListener('click', () => { viewDate = realDate; swapPanelOpen = false; ownEditing = false; renderAll(); });
       rail.appendChild(btn);
     });
@@ -615,9 +670,9 @@
     </div>`;
   }
 
-  function stationHTML(content, dateStr, idx){
+  function stationHTML(content, dateStr, idx, ticked){
     const b = content.blocks[idx];
-    const checked = isChecked(dateStr, idx);
+    const checked = ticked === undefined ? isChecked(dateStr, idx) : !!ticked;
 
     if (isNote(b)){
       return `
@@ -840,10 +895,22 @@
 
   /* ---------------- swap an exercise ---------------- */
   function openSwapExercise(idx, opener){
-    const content = getContentFor(viewDate);
+    swapPicker(getContentFor(viewDate), idx, getBaseContentFor(viewDate).blocks[idx].ex, opener,
+      pick => setExSwap(viewDate, idx, pick));
+  }
+  function openExtraSwap(extraId, idx, opener){
+    const x = extrasOn(viewDate).find(e => e.id === extraId);
+    if (!x) return;
+    const baseId = x.blocks[idx].orig || x.blocks[idx].ex;
+    swapPicker({ blocks: extraBlocks(x) }, idx, baseId, opener, pick => updateExtra(viewDate, extraId, y => {
+      const b = y.blocks[idx];
+      if (pick){ if (!b.orig) b.orig = b.ex; b.ex = pick; }
+      else if (b.orig){ b.ex = b.orig; delete b.orig; }
+    }));
+  }
+  function swapPicker(content, idx, baseId, opener, apply){
     const b = content.blocks[idx];
     if (!b || !b.ex) return;
-    const baseId = getBaseContentFor(viewDate).blocks[idx].ex;
     const taken = content.blocks.filter((x, i) => i !== idx && x.ex).map(x => x.ex);
     const alts = Exercises.alternatives(b.grp, b.ex, taken);
     const rows = alts.map(a => {
@@ -856,7 +923,7 @@
     openSheet('Swap exercise', `Instead of ${b.name}. Same sets and reps, same tick.`, `<div class="swap-list">${rows}</div>`, opener);
     document.querySelectorAll('#sheetBody [data-pick]').forEach(btn => btn.addEventListener('click', () => {
       const pick = btn.getAttribute('data-pick');
-      setExSwap(viewDate, idx, pick === baseId ? null : pick);
+      apply(pick === baseId ? null : pick);
       closeSheet();
       renderAll();
     }));
@@ -908,6 +975,41 @@
     reasonInput.value = onHoliday ? getHolidayReason(viewDate) : '';
   }
 
+  // Save whatever is typed into the log boxes under this exercise name and date.
+  function wireLogs(scope){
+    scope.querySelectorAll('.log-row').forEach(row => {
+      const name = row.getAttribute('data-logname');
+      const inputs = row.querySelectorAll('.log-input');
+      const save = () => {
+        const values = {};
+        inputs.forEach(i2 => { values[i2.getAttribute('data-logfield')] = i2.value.trim(); });
+        row.querySelectorAll('.tbox').forEach(box => {
+          const secs = TimeBox.read(box);
+          const raw = box.getAttribute('data-raw');
+          values[box.getAttribute('data-tbox')] = secs ? TimeBox.format(secs) : (raw || '');
+        });
+        if (Object.values(values).some(v => v)){
+          saveExerciseEntry(name, viewDate, values);
+          syncTwinLogs(row);
+          const ok = row.querySelector('.log-saved');
+          if (ok){ ok.textContent = 'Saved ✓'; clearTimeout(ok._t); ok._t = setTimeout(() => { ok.textContent = ''; }, 1600); }
+        }
+      };
+      inputs.forEach(inp => inp.addEventListener('change', save));
+      TimeBox.wire(row, save);
+    });
+  }
+  // The same exercise can be on screen twice (planned + added session). Both
+  // share one log entry, so copy the values across to stop one blanking the other.
+  function syncTwinLogs(row){
+    const name = row.getAttribute('data-logname');
+    const mine = row.querySelectorAll('.log-input, .tb-in');
+    document.querySelectorAll('#planView .log-row').forEach(other => {
+      if (other === row || other.getAttribute('data-logname') !== name) return;
+      other.querySelectorAll('.log-input, .tb-in').forEach((el, i) => { if (mine[i]) el.value = mine[i].value; });
+    });
+  }
+
   function renderDay(){
     const slot = DAY_INDEX[viewDate].day;       // fixed calendar info (weekday name)
     const content = getContentFor(viewDate);    // swap-aware content
@@ -930,8 +1032,10 @@
     document.getElementById('sessionSubtitle').textContent = content.subtitle || '';
 
     const links = document.getElementById('sessionLinks');
-    links.innerHTML = content.sessionType === 'rest' ? '' : `<button class="routine-link pill" data-open-guide="1">How hard? Effort guide ›</button>`;
-    links.hidden = !links.innerHTML;
+    const added = extrasOn(viewDate).length;
+    links.innerHTML = (content.sessionType === 'rest' ? '' : `<button class="routine-link pill" data-open-guide="1">How hard? Effort guide ›</button>`)
+      + `<button class="routine-link pill add-pill" data-add-session="1">+ Add a session</button>`
+      + (added ? `<button class="routine-link pill add-pill" data-goto-extra="1">${added} added ↓</button>` : '');
 
     const fuelSlot = document.getElementById('fuelToday');
     fuelSlot.innerHTML = FuelUI.todayCardHTML(viewDate);
@@ -950,26 +1054,7 @@
         renderAll();
       });
     });
-    rail.querySelectorAll('.log-row').forEach(row => {
-      const name = row.getAttribute('data-logname');
-      const inputs = row.querySelectorAll('.log-input');
-      const save = () => {
-        const values = {};
-        inputs.forEach(i2 => { values[i2.getAttribute('data-logfield')] = i2.value.trim(); });
-        row.querySelectorAll('.tbox').forEach(box => {
-          const secs = TimeBox.read(box);
-          const raw = box.getAttribute('data-raw');
-          values[box.getAttribute('data-tbox')] = secs ? TimeBox.format(secs) : (raw || '');
-        });
-        if (Object.values(values).some(v => v)){
-          saveExerciseEntry(name, viewDate, values);
-          const ok = row.querySelector('.log-saved');
-          if (ok){ ok.textContent = 'Saved ✓'; clearTimeout(ok._t); ok._t = setTimeout(() => { ok.textContent = ''; }, 1600); }
-        }
-      };
-      inputs.forEach(inp => inp.addEventListener('change', save));
-      TimeBox.wire(row, save);
-    });
+    wireLogs(rail);
     rail.querySelectorAll('[data-progress]').forEach(btn => btn.addEventListener('click', () => openProgress(btn.getAttribute('data-progress'), btn)));
     rail.querySelectorAll('[data-swapex]').forEach(btn => btn.addEventListener('click', () => openSwapExercise(Number(btn.getAttribute('data-swapex')), btn)));
     rail.querySelectorAll('[data-unswap]').forEach(btn => btn.addEventListener('click', () => { setExSwap(viewDate, Number(btn.getAttribute('data-unswap')), null); renderAll(); }));
@@ -979,9 +1064,140 @@
     }));
     fuelSlot.querySelectorAll('[data-open-eat]').forEach(btn => btn.addEventListener('click', () => showTab('fuel')));
 
+    links.querySelectorAll('[data-add-session]').forEach(btn => btn.addEventListener('click', () => openAddSession(btn)));
+    links.querySelectorAll('[data-goto-extra]').forEach(btn => btn.addEventListener('click', () => scrollToExtra()));
+
     renderOwnUI(content);
+    renderExtras();
     renderSwapUI();
     renderHolidayUI();
+  }
+
+  /* ---------------- added sessions ---------------- */
+  function extraSlot(){
+    let el = document.getElementById('extraSlot');
+    if (!el){
+      el = document.createElement('div');
+      el.id = 'extraSlot';
+      document.getElementById('sessionCard').insertAdjacentElement('afterend', el);
+    }
+    return el;
+  }
+  function scrollToExtra(id){
+    const el = id ? document.querySelector(`.extra-card[data-extra="${id}"]`) : document.querySelector('.extra-card');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  const EXTRA_LABEL = { gym:'Strength', run:'Cardio', class:'Class Day', own:'Activity' };
+
+  function extraCardHTML(x){
+    const done = isExtraDone(x);
+    const accent = x.type === 'own' ? 'var(--fluid)' : accentVar(x.type);
+    let body;
+    if (x.type === 'own'){
+      body = `<button class="extra-own ${done ? 'is-done' : ''}" data-own-done="1" aria-pressed="${done}">${done ? '✓ Done' : 'Tap when done'}</button>`;
+    } else {
+      const content = { blocks: extraBlocks(x) };
+      body = `<div class="station-rail">${content.blocks.map((b, i) => stationHTML(content, viewDate, i, x.ticks && x.ticks[i])).join('')}</div>`;
+    }
+    return `
+      <section class="session-card extra-card type-${x.type === 'own' ? 'own' : x.type}" data-extra="${x.id}" style="--session-accent:${accent}">
+        <div class="extra-head">
+          <span class="session-tag extra-tag">+ Added · ${EXTRA_LABEL[x.type] || 'Session'}${done ? ' · ✓ Done' : ''}</span>
+          <button class="extra-remove" data-remove="1">Remove</button>
+        </div>
+        <h2 class="session-title">${escapeHtml(x.title)}</h2>
+        <p class="session-subtitle">${x.type === 'own' ? (x.mins ? `${escapeHtml(x.mins)} min` : 'Extra to your plan') : 'Extra to your plan - tick each one as you go.'}</p>
+        ${body}
+      </section>`;
+  }
+
+  function renderExtras(){
+    const slot = extraSlot();
+    const list = extrasOn(viewDate);
+    slot.innerHTML = list.map(extraCardHTML).join('')
+      + (list.length ? `<button class="own-btn add-more" id="addMoreBtn">+ Add another session</button>` : `<button class="own-btn add-more" id="addMoreBtn">+ Add a session</button>`);
+    slot.querySelector('#addMoreBtn').addEventListener('click', e => openAddSession(e.currentTarget));
+
+    slot.querySelectorAll('.extra-card').forEach(card => {
+      const id = card.getAttribute('data-extra');
+      const get = () => extrasOn(viewDate).find(e => e.id === id);
+      card.querySelectorAll('[data-toggle], [data-own-done]').forEach(btn => btn.addEventListener('click', () => {
+        const i = Number(btn.getAttribute('data-toggle') || 0);
+        updateExtra(viewDate, id, x => { if (!x.ticks) x.ticks = {}; x.ticks[i] = !x.ticks[i]; });
+        renderAll();
+      }));
+      card.querySelector('[data-remove]').addEventListener('click', () => {
+        const x = get();
+        const started = x && x.ticks && Object.values(x.ticks).some(v => v);
+        if (started && !window.confirm(`Remove ${x.title}? Its ticks will be lost. Weights you logged are kept.`)) return;
+        removeExtra(viewDate, id);
+        renderAll();
+      });
+      wireLogs(card);
+      card.querySelectorAll('[data-progress]').forEach(btn => btn.addEventListener('click', () => openProgress(btn.getAttribute('data-progress'), btn)));
+      card.querySelectorAll('[data-routine]').forEach(btn => btn.addEventListener('click', () => openRoutine(btn.getAttribute('data-routine'), btn)));
+      card.querySelectorAll('[data-swapex]').forEach(btn => btn.addEventListener('click', () => openExtraSwap(id, Number(btn.getAttribute('data-swapex')), btn)));
+      card.querySelectorAll('[data-unswap]').forEach(btn => btn.addEventListener('click', () => {
+        const i = Number(btn.getAttribute('data-unswap'));
+        updateExtra(viewDate, id, x => { const b = x.blocks[i]; if (b.orig){ b.ex = b.orig; delete b.orig; } });
+        renderAll();
+      }));
+    });
+  }
+
+  // A compact copy of a planned session, so later plan moves or swaps don't change it.
+  function copyBlocks(day){
+    return day.blocks.filter(b => !isNote(b)).map(b => b.ex
+      ? { ex: b.ex, grp: b.grp, tag: b.tag, rx: b.rx }
+      : { name: b.name, pattern: b.pattern, prescription: b.prescription, detail: b.detail, cue: b.cue, routine: b.routine });
+  }
+  // The workouts she can add: this week's versions, so sets and reps match her stage.
+  function addableDays(){
+    return weekOf(viewDate).days.filter(d => d.sessionType !== 'rest');
+  }
+
+  function openAddSession(opener){
+    const content = getContentFor(viewDate);
+    const days = addableDays();
+    const rows = days.map((d, i) => {
+      const moves = d.blocks.filter(b => b.ex).length;
+      return `<button class="swap-opt" data-add="${i}">
+        <span class="swap-opt-name">${escapeHtml(d.title)}</span>
+        <span class="swap-opt-meta"><span class="swap-opt-rx">${escapeHtml(EXTRA_LABEL[d.sessionType] || '')} · ${moves} exercise${moves === 1 ? '' : 's'} + warm-up and cool-down</span></span>
+      </button>`;
+    }).join('');
+    openSheet('Add a session', `Extra for ${fmtLong(viewDate)}. ${content.sessionType === 'rest' ? 'This is a rest day in your plan.' : 'Your planned session stays as it is.'}`,
+      `<div class="add-own">
+        <label for="addOwnName">Something of your own</label>
+        <input id="addOwnName" type="text" maxlength="60" placeholder="e.g. Walk, swim, spin class" autocomplete="off">
+        <div class="add-own-row">
+          <input id="addOwnMins" type="text" inputmode="numeric" maxlength="3" placeholder="Minutes (optional)" autocomplete="off" aria-label="Minutes (optional)">
+          <button class="today-btn" id="addOwnBtn">Add</button>
+        </div>
+        <p class="add-err" id="addErr" role="alert"></p>
+      </div>
+      <h3 class="add-sub">Or a workout from your plan</h3>
+      <div class="swap-list">${rows}</div>`, opener);
+    const finish = extra => {
+      const id = addExtra(viewDate, extra);
+      sheetOpener = null;
+      closeSheet();
+      renderAll();
+      scrollToExtra(id);
+    };
+    const body = document.getElementById('sheetBody');
+    body.querySelectorAll('[data-add]').forEach(btn => btn.addEventListener('click', () => {
+      const d = days[Number(btn.getAttribute('data-add'))];
+      finish({ type: d.sessionType, title: d.title, blocks: copyBlocks(d) });
+    }));
+    const addOwn = () => {
+      const name = body.querySelector('#addOwnName').value.trim();
+      if (!name){ body.querySelector('#addErr').textContent = 'Type what you are doing first.'; body.querySelector('#addOwnName').focus(); return; }
+      const mins = body.querySelector('#addOwnMins').value.replace(/\D/g, '');
+      finish({ type: 'own', title: name, mins });
+    };
+    body.querySelector('#addOwnBtn').addEventListener('click', addOwn);
+    body.querySelectorAll('.add-own input').forEach(inp => inp.addEventListener('keydown', e => { if (e.key === 'Enter') addOwn(); }));
   }
 
   function renderFooter(){
@@ -989,9 +1205,10 @@
     let cursor = real > PROGRAM_END ? PROGRAM_END : (real < PROGRAM_START ? null : real);
     let streak = 0;
     if (cursor){
-      if (!isDayComplete(cursor) && !isHoliday(cursor) && !isNeutral(cursor)) cursor = addDays(cursor, -1);
-      while (cursor >= PROGRAM_START && (isDayComplete(cursor) || isHoliday(cursor) || isNeutral(cursor))){
-        if (isDayComplete(cursor) && !isHoliday(cursor) && getContentFor(cursor).sessionType !== 'rest') streak++;
+      // a finished added session counts as training that day
+      if (!isDayComplete(cursor) && !doneExtras(cursor) && !isHoliday(cursor) && !isNeutral(cursor)) cursor = addDays(cursor, -1);
+      while (cursor >= PROGRAM_START && (isDayComplete(cursor) || doneExtras(cursor) || isHoliday(cursor) || isNeutral(cursor))){
+        if (doneExtras(cursor) || (isDayComplete(cursor) && !isHoliday(cursor) && getContentFor(cursor).sessionType !== 'rest')) streak++;
         cursor = addDays(cursor, -1);
       }
     }
@@ -999,7 +1216,8 @@
 
     const through = real > PROGRAM_END ? PROGRAM_END : real;
     const totalDone = FLAT_DATES.filter(d => d <= through && isDayComplete(d) && getContentFor(d).sessionType !== 'rest').length;
-    document.getElementById('doneCount').textContent = totalDone;
+    const extraDone = FLAT_DATES.filter(d => d <= through).reduce((n, d) => n + doneExtras(d), 0);
+    document.getElementById('doneCount').textContent = totalDone + extraDone;
 
     if (real >= PROGRAM_START){
       const elapsed = FLAT_DATES.filter(d => d <= through && countsAsPlanned(d));
