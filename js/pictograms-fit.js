@@ -38,3 +38,5 @@
      @keyframes cu{ 0%,100%{ transform:rotate(0deg); } 50%{ transform:rotate(-140deg); } }
     `);
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['pictograms-fit'] = 'v5'; /* end fit v5 */

@@ -18,6 +18,10 @@
   const SWAPEX_KEY = 'fitExSwaps_v1';
   const GUIDE_KEY = 'fitGuideSeen_v1';
   const EXTRA_KEY = 'fitExtra_v1';
+  const BACKUP_KEY = 'fitLastBackup_v1';
+  const BACKUP_SNOOZE_KEY = 'fitBackupSnooze_v1';
+  const COACH_KEY = 'fitCoachDismiss_v1';
+  const NEWLOOK_KEY = 'fitNewLook_v1';
 
   function escapeHtml(s){
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -25,17 +29,33 @@
 
   /* ---------------- profiles (device-local — each browser has its own list) ---------------- */
   function loadProfiles(){
-    try { return JSON.parse(localStorage.getItem(PROFILES_KEY)) || []; }
-    catch(e){ return []; }
+    const list = Store.readList(PROFILES_KEY).filter(p => Store.isObj(p) && typeof p.id === 'string');
+    list.forEach(p => { p.name = String(p.name || 'Me'); });
+    if (list.length) return list;
+    // The profile list is missing or damaged but there is training data here:
+    // rebuild the list from it rather than showing an empty screen.
+    const found = {};
+    Store.keys().forEach(k => {
+      const m = /^fit(?:Progress|ExerciseLog)_v1::(.+)$/.exec(k);
+      if (m) found[m[1]] = true;
+    });
+    const ids = Object.keys(found);
+    if (!ids.length) return [];
+    // the plan starts on the earliest day anything was ticked or logged
+    const rebuilt = ids.map((id, i) => {
+      const dates = Object.keys(Store.readObj(nsKey(STORAGE_KEY, id)));
+      Object.values(Store.readObj(nsKey(EXLOG_KEY, id))).forEach(l => { if (Array.isArray(l)) l.forEach(e => e && e.date && dates.push(e.date)); });
+      return { id, name: ids.length === 1 ? 'My profile' : 'Profile ' + (i + 1), start: dates.sort()[0] || todayISO() };
+    });
+    saveProfiles(rebuilt);
+    return rebuilt;
   }
-  function saveProfiles(list){
-    try { localStorage.setItem(PROFILES_KEY, JSON.stringify(list)); } catch(e){}
-  }
+  function saveProfiles(list){ return Store.writeJSON(PROFILES_KEY, list); }
   function getActiveProfileId(){
     try { return localStorage.getItem(ACTIVE_PROFILE_KEY); } catch(e){ return null; }
   }
   function setActiveProfileId(id){
-    try { localStorage.setItem(ACTIVE_PROFILE_KEY, id); } catch(e){}
+    if (id) Store.write(ACTIVE_PROFILE_KEY, id); else Store.remove(ACTIVE_PROFILE_KEY);
   }
   function createProfile(name, start){
     const id = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2,7);
@@ -46,9 +66,8 @@
   }
   function deleteProfile(id){
     saveProfiles(loadProfiles().filter(p => p.id !== id));
-    [STORAGE_KEY, DAYORDER_KEY, EXLOG_KEY, HOLIDAY_KEY, OWN_KEY, SWAPEX_KEY, GUIDE_KEY, EXTRA_KEY, 'fitEatSettings_v1'].forEach(base => {
-      try { localStorage.removeItem(nsKey(base, id)); } catch(e){}
-    });
+    [STORAGE_KEY, DAYORDER_KEY, EXLOG_KEY, HOLIDAY_KEY, OWN_KEY, SWAPEX_KEY, GUIDE_KEY, EXTRA_KEY, COACH_KEY, NEWLOOK_KEY, 'fitEatSettings_v1']
+      .forEach(base => Store.remove(nsKey(base, id)));
     if (getActiveProfileId() === id) setActiveProfileId(null);
   }
   function avatarColor(name){
@@ -110,32 +129,22 @@
   function weekAllowsSwap(){ return true; }
 
   /* ---------------- persistence: progress ---------------- */
-  function loadProgress(){
-    try { return JSON.parse(localStorage.getItem(nsKey(STORAGE_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveProgress(p){
-    try { localStorage.setItem(nsKey(STORAGE_KEY), JSON.stringify(p)); } catch(e){ /* storage unavailable */ }
-  }
+  function loadProgress(){ return Store.readObj(nsKey(STORAGE_KEY)); }
+  function saveProgress(p){ return Store.writeJSON(nsKey(STORAGE_KEY), p); }
   function isChecked(date, idx){
     const p = loadProgress();
     return !!(p[date] && p[date][idx]);
   }
   function toggleChecked(date, idx){
     const p = loadProgress();
-    if (!p[date]) p[date] = {};
+    if (!Store.isObj(p[date])) p[date] = {};
     p[date][idx] = !p[date][idx];
-    saveProgress(p);
+    return saveProgress(p);
   }
   /* ---------------- persistence: exercise swaps ---------------- */
   // { date: { blockIndex: exerciseId } } - the block count/order never changes, so ticks stay put.
-  function loadExSwaps(){
-    try { return JSON.parse(localStorage.getItem(nsKey(SWAPEX_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveExSwaps(o){
-    try { localStorage.setItem(nsKey(SWAPEX_KEY), JSON.stringify(o)); } catch(e){}
-  }
+  function loadExSwaps(){ return Store.readObj(nsKey(SWAPEX_KEY)); }
+  function saveExSwaps(o){ return Store.writeJSON(nsKey(SWAPEX_KEY), o); }
   function setExSwap(dateStr, idx, exId){
     const o = loadExSwaps();
     if (!o[dateStr]) o[dateStr] = {};
@@ -147,21 +156,17 @@
   /* ---------------- persistence: day-swap arrangement ---------------- */
   // Per week (keyed by that week's Monday date): a permutation of [0..6].
   // perm[i] = which ORIGINAL day-index's content is shown on calendar position i.
-  function loadDayOrder(){
-    try { return JSON.parse(localStorage.getItem(nsKey(DAYORDER_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveDayOrder(o){
-    try { localStorage.setItem(nsKey(DAYORDER_KEY), JSON.stringify(o)); } catch(e){}
-  }
+  function loadDayOrder(){ return Store.readObj(nsKey(DAYORDER_KEY)); }
+  function saveDayOrder(o){ return Store.writeJSON(nsKey(DAYORDER_KEY), o); }
+  function validOrder(o){ return Array.isArray(o) && o.length === 7 && [0,1,2,3,4,5,6].every(i => o.includes(i)); }
   function getWeekOrder(weekStartDate){
-    const o = loadDayOrder();
-    return o[weekStartDate] || [0,1,2,3,4,5,6];
+    const o = loadDayOrder()[weekStartDate];
+    return validOrder(o) ? o : [0,1,2,3,4,5,6];
   }
   function setWeekOrder(weekStartDate, perm){
     const o = loadDayOrder();
     o[weekStartDate] = perm;
-    saveDayOrder(o);
+    return saveDayOrder(o);
   }
 
   // The planned content for a date after any moved sessions (before exercise swaps).
@@ -182,13 +187,8 @@
     }) });
   }
   /* ---------------- persistence: "did my own session" ---------------- */
-  function loadOwn(){
-    try { return JSON.parse(localStorage.getItem(nsKey(OWN_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveOwn(o){
-    try { localStorage.setItem(nsKey(OWN_KEY), JSON.stringify(o)); } catch(e){}
-  }
+  function loadOwn(){ return Store.readObj(nsKey(OWN_KEY)); }
+  function saveOwn(o){ return Store.writeJSON(nsKey(OWN_KEY), o); }
   function ownSession(dateStr){ return loadOwn()[dateStr] || null; }
   function setOwnSession(dateStr, note){
     const o = loadOwn();
@@ -206,6 +206,8 @@
     const weekStart = week.days[0].date;
     const posA = posInWeek(dateA);
     const posB = posInWeek(dateB);
+    const before = { [dateA]: getContentFor(dateA), [dateB]: getContentFor(dateB) };
+    moveLogs(before, dateA, dateB);
     const perm = getWeekOrder(weekStart).slice();
     const tmp = perm[posA]; perm[posA] = perm[posB]; perm[posB] = tmp;
     setWeekOrder(weekStart, perm);
@@ -227,6 +229,26 @@
     if (xa === undefined) delete xs[dateB]; else xs[dateB] = xa;
     saveExSwaps(xs);
   }
+  // Weights and times logged in a planned session move with it. Anything logged in
+  // an added session stays put, because added sessions don't move.
+  function moveLogs(before, dateA, dateB){
+    const log = loadExerciseLog();
+    const namesOn = d => new Set(before[d].blocks.filter(b => b.log).map(b => b.name));
+    const extraOnly = (d, name) => extrasOn(d).some(x => extraBlocks(x).some(b => b.name === name)) &&
+      !before[d].blocks.some((b, i) => b.name === name && isChecked(d, i));
+    const a = namesOn(dateA), b = namesOn(dateB);
+    let changed = false;
+    Object.keys(log).forEach(name => {
+      if (!Array.isArray(log[name])) return;
+      const fromA = a.has(name) && !extraOnly(dateA, name), fromB = b.has(name) && !extraOnly(dateB, name);
+      if (!fromA && !fromB) return;
+      const onA = log[name].filter(e => e && e.date === dateA), onB = log[name].filter(e => e && e.date === dateB);
+      // never drop an entry: if the destination already has its own, leave both where they are
+      if (fromA && onA.length && (!onB.length || fromB)){ onA.forEach(e => { e.date = dateB; }); changed = true; }
+      if (fromB && onB.length && (!onA.length || fromA)){ onB.forEach(e => { e.date = dateA; }); changed = true; }
+    });
+    if (changed) saveExerciseLog(log);
+  }
   function resetWeekOrder(weekStart){
     // undo swaps one at a time so ticks travel back with their sessions
     const week = CAL_WEEKS.find(w => w.days[0].date === weekStart);
@@ -243,16 +265,12 @@
   // Keyed by exercise NAME (stable across the weeks it recurs), each an array
   // of {date, ...fields} entries, so "what did I do last time" is a simple
   // lookup regardless of which week/date that last occurrence was.
-  function loadExerciseLog(){
-    try { return JSON.parse(localStorage.getItem(nsKey(EXLOG_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveExerciseLog(log){
-    try { localStorage.setItem(nsKey(EXLOG_KEY), JSON.stringify(log)); } catch(e){}
-  }
+  function loadExerciseLog(){ return Store.readObj(nsKey(EXLOG_KEY)); }
+  function saveExerciseLog(log){ return Store.writeJSON(nsKey(EXLOG_KEY), log); }
   function getExerciseHistory(name){
-    const log = loadExerciseLog();
-    return (log[name] || []).slice().sort((a, b) => a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
+    const list = loadExerciseLog()[name];
+    return (Array.isArray(list) ? list : []).filter(e => e && typeof e.date === 'string')
+      .sort((a, b) => a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
   }
   function getEntryOn(name, dateStr){
     return getExerciseHistory(name).find(e => e.date === dateStr) || null;
@@ -261,12 +279,16 @@
     const hist = getExerciseHistory(name).filter(e => e.date < beforeDate);
     return hist.length ? hist[hist.length - 1] : null;
   }
-  function saveExerciseEntry(name, dateStr, values){
+  function putExerciseEntry(name, dateStr, entry){      // entry = null deletes it
     const log = loadExerciseLog();
-    if (!log[name]) log[name] = [];
-    log[name] = log[name].filter(e => e.date !== dateStr);
-    log[name].push({ date: dateStr, ...values });
-    saveExerciseLog(log);
+    if (log[name] !== undefined && !Array.isArray(log[name])){
+      if (!Store.write(Store.DAMAGED + name, JSON.stringify(log[name]))) return false;
+      log[name] = [];
+    }
+    log[name] = (log[name] || []).filter(e => !(e && e.date === dateStr));
+    if (entry) log[name].push(Object.assign({}, entry, { date: dateStr }));
+    if (!log[name].length) delete log[name];
+    return saveExerciseLog(log);
   }
   function formatEntryValue(field, entry){
     const v = entry ? entry[field.key] : null;
@@ -275,16 +297,32 @@
     return `${v}${field.unit || ''}`;
   }
 
+  /* ---------------- checking what's typed ---------------- */
+  // [lowest, highest, what to say]. Anything outside is flagged, not saved.
+  const LIMITS = {
+    weight: [0.5, 500, 'Weight should be 0.5-500 kg'], reps: [1, 1000, 'Reps should be 1-1000'],
+    distance: [0.05, 200, 'Distance should be 0.05-200 km'], rpe: [1, 10, 'Effort should be 1-10'],
+  };
+  function toNumber(v){
+    const t = String(v === undefined || v === null ? '' : v).trim().replace(',', '.').replace(/\s*(kg|km|reps?|\/10)$/i, '');
+    return /^\d*\.?\d+$|^\d+\.$/.test(t) ? parseFloat(t) : NaN;
+  }
+  // -> { value } to save, or { error } to show
+  function checkField(key, typed){
+    const t = typed.trim();
+    if (!t) return { value: '' };
+    const lim = LIMITS[key];
+    if (!lim) return { value: t };
+    const n = toNumber(t);
+    if (!(n >= lim[0] && n <= lim[1])) return { error: lim[2] };
+    return { value: String(Math.round(n * 100) / 100) };
+  }
+
   /* ---------------- persistence: holiday mode ---------------- */
   // A day marked as holiday is excused: it's skipped in streak-breaking logic
   // and removed from the adherence denominator, instead of counting against you.
-  function loadHolidays(){
-    try { return JSON.parse(localStorage.getItem(nsKey(HOLIDAY_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveHolidays(h){
-    try { localStorage.setItem(nsKey(HOLIDAY_KEY), JSON.stringify(h)); } catch(e){}
-  }
+  function loadHolidays(){ return Store.readObj(nsKey(HOLIDAY_KEY)); }
+  function saveHolidays(h){ return Store.writeJSON(nsKey(HOLIDAY_KEY), h); }
   function isHoliday(dateStr){
     return !!loadHolidays()[dateStr];
   }
@@ -304,14 +342,9 @@
   // { date: [ { id, type, title, blocks, ticks:{i:true}, note, mins } ] }
   // Extras sit alongside the planned session and stay on the date they were added.
   // The planned session's own ticks, swaps and order are never touched.
-  function loadExtras(){
-    try { return JSON.parse(localStorage.getItem(nsKey(EXTRA_KEY))) || {}; }
-    catch(e){ return {}; }
-  }
-  function saveExtras(o){
-    try { localStorage.setItem(nsKey(EXTRA_KEY), JSON.stringify(o)); } catch(e){}
-  }
-  function extrasOn(dateStr){ return loadExtras()[dateStr] || []; }
+  function loadExtras(){ return Store.readObj(nsKey(EXTRA_KEY)); }
+  function saveExtras(o){ return Store.writeJSON(nsKey(EXTRA_KEY), o); }
+  function extrasOn(dateStr){ const l = loadExtras()[dateStr]; return Array.isArray(l) ? l.filter(x => Store.isObj(x)) : []; }
   function addExtra(dateStr, extra){
     const o = loadExtras();
     if (!o[dateStr]) o[dateStr] = [];
@@ -326,7 +359,7 @@
     const x = (o[dateStr] || []).find(e => e.id === id);
     if (!x) return;
     change(x);
-    saveExtras(o);
+    return saveExtras(o);
   }
   function removeExtra(dateStr, id){
     const o = loadExtras();
@@ -390,20 +423,50 @@
 
   /* ---------------- state ---------------- */
   let viewDate = todayISO();
-  let swapPanelOpen = false;
   let currentTab = 'plan';
   let sheetOpener = null;
+  // Which exercise card is open. undefined = the first one not done; null = none.
+  let openSlot;
 
-  /* ---------------- modules (Fuel, Mobility) share these helpers ---------------- */
-  const CTX = { nsKey, todayISO, fromISO, toISO, addDays, fmtShort, escapeHtml, getContentFor, loadExerciseLog, openSheet: (t, m, h) => openSheet(t, m, h) };
+  /* ---------------- short messages ---------------- */
+  function shortDay(iso){ return fromISO(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); }
+  let toastTimer = null;
+  function toast(msg, opts){
+    opts = opts || {};
+    const el = document.getElementById('toast');
+    el.className = 'toast' + (opts.bad ? ' is-bad' : '');
+    el.innerHTML = `<span>${escapeHtml(msg)}</span>${opts.action ? `<button type="button" id="toastAct">${escapeHtml(opts.action)}</button>` : ''}`;
+    el.hidden = false;
+    if (opts.action) el.querySelector('#toastAct').addEventListener('click', () => { el.hidden = true; opts.run(); });
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, opts.ms || (opts.action ? 9000 : opts.bad ? 8000 : 3500));
+  }
+  Store.onFail(() => toast("That wasn't saved. This phone's storage for the app is full or blocked. Tap your initial at the top, then Back up to a file.", { bad: true }));
+  Store.onDamage(() => toast("Some saved data couldn't be read. A copy has been kept. Restoring your latest backup should fix it.", { bad: true, ms: 15000 }));
+
+  /* ---------------- anything still being typed ---------------- */
+  // Each open log row registers a save here. It runs before the screen changes and
+  // when the app is hidden or closed, always against the day the row was drawn for.
+  const pending = new Set();
+  function flushPending(){ [...pending].forEach(fn => { pending.delete(fn); try { fn(); } catch(e){} }); }
+  function goTo(iso){ flushPending(); viewDate = clampISO(iso); ownEditing = false; openSlot = undefined; renderAll(); try { window.scrollTo(0, 0); } catch(e){} }
+
+  /* ---------------- modules (Eat, Mobility, Progress) share these helpers ---------------- */
+  const CTX = { nsKey, todayISO, fromISO, toISO, addDays, fmtShort, escapeHtml, getContentFor, loadExerciseLog, toast,
+    readObj: base => Store.readObj(nsKey(base)), writeObj: (base, v) => Store.writeJSON(nsKey(base), v), openSheet: (t, m, h) => openSheet(t, m, h) };
   FuelUI.init(CTX);
   MobilityUI.init(CTX);
+  ProgressUI.init(Object.assign({
+    weeks: () => CAL_WEEKS, phases: PROGRAM.phases, isDayComplete, doneExtras, countsAsPlanned,
+    history: getExerciseHistory, openProgress: (name, el) => openProgress(name, el),
+  }, CTX));
   const T = str => str || '';
 
   /* ---------------- tabs ---------------- */
-  const VIEWS = { plan: 'planView', fuel: 'fuelView', mobility: 'mobilityView' };
+  const VIEWS = { plan: 'planView', fuel: 'fuelView', mobility: 'mobilityView', progress: 'progressView' };
   function showTab(name, opts){
     opts = opts || {};
+    flushPending();
     currentTab = name;
     Object.keys(VIEWS).forEach(k => { document.getElementById(VIEWS[k]).hidden = (k !== name); });
     document.querySelectorAll('.tabbar .tab').forEach(b => {
@@ -411,25 +474,31 @@
       b.classList.toggle('is-active', on);
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    document.getElementById('todayBtn').hidden = (name !== 'plan');
+    updateToday();
     if (name === 'plan') renderAll();
     if (name === 'fuel') FuelUI.renderTab(document.getElementById('fuelView'));
+    if (name === 'progress') ProgressUI.renderTab(document.getElementById('progressView'));
     if (name === 'mobility'){
       const pref = opts.routine || (opts.fromDay ? MobilityUI.routineForSession(getContentFor(viewDate).sessionType) : null);
       MobilityUI.renderTab(document.getElementById('mobilityView'), pref);
     }
     try { window.scrollTo(0, 0); } catch(e){}
+    syncBack();
   }
+  // A way back to today, whenever you're looking at another day.
+  function updateToday(){ document.getElementById('todayBtn').hidden = currentTab !== 'plan' || viewDate === clampISO(todayISO()); }
 
-  /* ---------------- bottom sheet (routines, rearrange, progression) ---------------- */
+  /* ---------------- bottom sheet (menu, routines, rearrange, progression) ---------------- */
   function openSheet(title, meta, html, opener){
     sheetOpener = opener || document.activeElement || null;
     document.getElementById('sheetTitle').textContent = title;
     document.getElementById('sheetMeta').textContent = meta || '';
     document.getElementById('sheetBody').innerHTML = html;
     document.getElementById('sheet').hidden = false;
+    document.querySelector('.sheet-panel').scrollTop = 0;
     document.body.classList.add('sheet-open');
     document.getElementById('sheetCloseBtn').focus();
+    syncBack();
   }
   function openRoutine(key, opener){
     const r = ROUTINES[key];
@@ -441,9 +510,36 @@
     if (sheet.hidden) return;
     sheet.hidden = true;
     document.body.classList.remove('sheet-open');
-    if (sheetOpener && document.body.contains(sheetOpener)) sheetOpener.focus();
+    if (sheetOpener && document.body.contains(sheetOpener)) sheetOpener.focus({ preventScroll: true });
     sheetOpener = null;
+    syncBack();
   }
+
+  /* ---------------- the phone's Back button ---------------- */
+  // Back closes an open panel, then returns to Plan, then leaves the app. While
+  // there's something to step back from, one extra history entry is kept in place.
+  let guard = false, skipPop = false, backTimer = null;
+  function canStepBack(){
+    const profiles = !document.getElementById('profileScreen').hidden;
+    return !document.getElementById('sheet').hidden || (profiles ? !!getActiveProfileId() : currentTab !== 'plan');
+  }
+  function syncBack(){
+    clearTimeout(backTimer);
+    backTimer = setTimeout(() => {
+      if (skipPop) return;                    // still stepping back from last time; popstate will call again
+      const want = canStepBack();
+      if (want && !guard){ history.pushState({ fit: 1 }, ''); guard = true; }
+      else if (!want && guard){ guard = false; skipPop = true; history.back(); }
+    }, 30);
+  }
+  window.addEventListener('popstate', () => {
+    if (skipPop){ skipPop = false; syncBack(); return; }
+    guard = false;
+    if (!document.getElementById('sheet').hidden) closeSheet();
+    else if (!document.getElementById('profileScreen').hidden && getActiveProfileId()) enterApp();
+    else if (currentTab !== 'plan') showTab('plan');
+    syncBack();
+  });
 
   /* ---------------- profile screen + boot flow ---------------- */
   function renderProfileList(){
@@ -454,11 +550,11 @@
     } else {
       list.innerHTML = profiles.map(p => `
         <div class="profile-card">
-          <button class="profile-select" data-profile="${p.id}">
+          <button class="profile-select" data-profile="${escapeHtml(p.id)}">
             <span class="profile-avatar" style="background:${avatarColor(p.name)}">${escapeHtml(p.name.slice(0,1).toUpperCase())}</span>
             <span class="profile-name">${escapeHtml(p.name)}<small>Plan starts ${fmtShort(p.start || nextMonday())}</small></span>
           </button>
-          <button class="profile-delete" data-delete="${p.id}" aria-label="Delete ${escapeHtml(p.name)}'s profile">×</button>
+          <button class="profile-delete" data-delete="${escapeHtml(p.id)}" aria-label="Delete ${escapeHtml(p.name)}'s profile">×</button>
         </div>
       `).join('');
     }
@@ -482,31 +578,36 @@
   }
 
   function showProfileScreen(){
+    flushPending();
+    RestUI.stop();
+    document.getElementById('todayBtn').hidden = true;
     document.getElementById('mainApp').hidden = true;
     document.getElementById('profileScreen').hidden = false;
     renderProfileList();
     document.getElementById('newProfileName').value = '';
     const si = document.getElementById('newProfileStart');
     if (si) si.value = nextMonday();
+    renderBackupAge();
+    syncBack();
   }
 
   function enterApp(){
     document.getElementById('profileScreen').hidden = true;
     document.getElementById('mainApp').hidden = false;
-    const profiles = loadProfiles();
-    const active = profiles.find(p => p.id === getActiveProfileId());
-    document.getElementById('activeProfileName').textContent = active ? active.name : '';
+    const active = loadProfiles().find(p => p.id === getActiveProfileId());
+    const av = document.getElementById('switchProfileBtn');
+    av.textContent = active ? active.name.slice(0, 1).toUpperCase() : '?';
+    av.style.background = active ? avatarColor(active.name) : '';
+    av.setAttribute('aria-label', `Profile: ${active ? active.name : ''}. Switch, back up or restore.`);
     buildCalendar(activeStart());
-    viewDate = clampISO(todayISO());
-    swapPanelOpen = false; ownEditing = false;
+    shownToday = todayISO();
+    viewDate = clampISO(shownToday);
+    ownEditing = false; openSlot = undefined;
     closeSheet();
+    const firstOpen = !Store.raw(nsKey(GUIDE_KEY));
+    if (firstOpen){ Store.write(nsKey(GUIDE_KEY), '1'); Store.write(nsKey(NEWLOOK_KEY), '1'); }
     showTab('plan');
-    let seen = null;
-    try { seen = localStorage.getItem(nsKey(GUIDE_KEY)); } catch(e){}
-    if (!seen){
-      try { localStorage.setItem(nsKey(GUIDE_KEY), '1'); } catch(e){}
-      openGuide(document.getElementById('guideBtn'));
-    }
+    if (firstOpen) openGuide(document.getElementById('menuBtn'));
   }
 
   function addProfileFromInput(){
@@ -533,8 +634,7 @@
     }
   }
 
-  /* ---------------- rendering ---------------- */
-
+  /* ---------------- rendering: banner, week ---------------- */
   function renderBanner(){
     const el = document.getElementById('startBanner');
     const real = todayISO();
@@ -548,27 +648,34 @@
     }
   }
 
-  function renderPhaseCard(){
+  function isThisWeek(week){ const t = todayISO(); return week.days[0].date <= t && week.days[6].date >= t; }
+  function renderWeekHead(){
     const week = weekOf(viewDate);
-    const phaseObj = PROGRAM.phases.find(p => p.weeks.includes(week.weekNum));
-    const weekPosInPhase = phaseObj.weeks.indexOf(week.weekNum) + 1;
-
-    document.getElementById('phaseName').textContent = phaseObj.name;
-    document.getElementById('phaseWeek').textContent = `Week ${week.weekNum} / ${PROGRAM.weeks.length} · Phase wk ${weekPosInPhase}/${phaseObj.weeks.length}`;
-
-    const flatIdx = FLAT_DATES.indexOf(viewDate);
-    const pct = ((flatIdx+1) / FLAT_DATES.length) * 100;
-    document.getElementById('phaseBarFill').style.width = pct.toFixed(1) + '%';
-
-    document.getElementById('raceCountdown').textContent = phaseObj.focus;
-
-    // This week: training days done vs planned (rest days don't count).
+    const phase = PROGRAM.phases.find(p => p.weeks.includes(week.weekNum));
     const trainDays = week.days.filter(d => countsAsPlanned(d.date));
-    const doneDays = trainDays.filter(d => isDayComplete(d.date)).length;
+    const done = trainDays.filter(d => isDayComplete(d.date)).length;
     const extra = week.days.reduce((n, d) => n + doneExtras(d.date), 0);
-    document.getElementById('adherenceStat').innerHTML = `This week: ${doneDays} / ${trainDays.length} sessions${extra ? `<span class="extra-line">+${extra} extra</span>` : ''}`;
+    document.getElementById('phaseName').textContent = phase.name;
+    document.getElementById('phaseWeek').innerHTML = `${isThisWeek(week) ? 'This week' : 'Week of ' + shortDay(week.days[0].date)} · week ${week.weekNum} of ${PROGRAM.weeks.length} · ${done} of ${trainDays.length} done${extra ? ` <span class="extra-line">+${extra} extra</span>` : ''}`;
+    document.getElementById('prevWeekBtn').disabled = week.days[0].date <= PROGRAM_START;
+    document.getElementById('nextWeekBtn').disabled = week.days[6].date >= PROGRAM_END;
   }
 
+  function ringSVG(label, pct, holiday){
+    const c = 2 * Math.PI * 16;
+    return `<svg class="wd-svg" viewBox="0 0 38 38" aria-hidden="true">
+      <circle class="r-base ${pct >= 100 ? 'is-full' : ''} ${holiday ? 'is-off' : ''}" cx="19" cy="19" r="16"/>
+      ${pct > 0 && pct < 100 ? `<circle class="r-part" cx="19" cy="19" r="16" stroke-dasharray="${(c * pct / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 19 19)"/>` : ''}
+      <text x="19" y="23.5" text-anchor="middle" class="${pct >= 100 && !holiday ? 'is-on' : ''}">${label}</text></svg>`;
+  }
+  // The little figure under each date says what kind of day it is.
+  function dayIcon(c){
+    if (c.sessionType === 'rest') return /easy/i.test(c.title) ? PICTOGRAMS.walk : '';
+    if (c.sessionType === 'run') return PICTOGRAMS.run;
+    if (c.sessionType === 'class') return PICTOGRAMS.burpee;
+    if (/upper/i.test(c.title)) return PICTOGRAMS.press;
+    return /legs/i.test(c.title) ? PICTOGRAMS.squat : PICTOGRAMS.curl;
+  }
   function renderWeekRail(){
     const week = weekOf(viewDate);
     const rail = document.getElementById('weekRail');
@@ -577,37 +684,51 @@
     week.days.forEach(slot => {
       const realDate = slot.date;                 // calendar date never moves
       const content = getContentFor(realDate);     // may be swapped-in content
-      const pct = dayCompletionPct(realDate);
-      const done = pct === 100;
-      const partial = pct > 0 && pct < 100;
       const onHoliday = isHoliday(realDate);
-      const btn = document.createElement('button');
-      btn.className = `week-dot type-${content.sessionType} ${done?'done':''} ${partial?'partial':''} ${onHoliday?'holiday':''} ${content.optional?'is-optional':''} ${realDate===real?'is-today':''} ${realDate===viewDate?'is-viewing':''}`;
-      if (partial) btn.style.setProperty('--pct', pct + '%');
-      btn.innerHTML = `<span class="wd-letter">${slot.dayName.slice(0,3)}</span><span class="wd-ring">${onHoliday ? '⛱' : fromISO(realDate).getDate()}</span><span class="wd-flag">${realDate===real ? 'Today' : ''}</span>`;
+      const pct = onHoliday ? 0 : dayCompletionPct(realDate);
+      const done = pct === 100;
       const extraCount = extrasOn(realDate).length;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `week-dot type-${content.sessionType} ${done?'done':''} ${pct>0&&!done?'partial':''} ${onHoliday?'holiday':''} ${content.optional?'is-optional':''} ${realDate===real?'is-today':''} ${realDate===viewDate?'is-viewing':''}`;
       if (extraCount) btn.classList.add('has-extra', doneExtras(realDate) === extraCount ? 'extra-done' : 'extra-open');
+      btn.setAttribute('data-date', realDate);
+      btn.innerHTML = `<span class="wd-letter">${slot.dayName.slice(0,3)}</span><span class="wd-ring">${ringSVG(fromISO(realDate).getDate(), pct, onHoliday)}</span><span class="wd-icon">${onHoliday ? '<span class="wd-hol">⛱</span>' : (dayIcon(content) || '')}</span>`;
       if (realDate === viewDate) btn.setAttribute('aria-current', 'date');
-      btn.setAttribute('aria-label', `${slot.dayName} ${fmtShort(realDate)}${onHoliday?' - holiday mode':(done?' - complete':'')}${extraCount?' - has an added session':''}`);
-      btn.addEventListener('click', () => { viewDate = realDate; swapPanelOpen = false; ownEditing = false; renderAll(); });
+      btn.setAttribute('aria-label', `${slot.dayName} ${fmtShort(realDate)}: ${content.title}${realDate===real?' - today':''}${onHoliday?' - holiday mode':(done?' - complete':'')}${extraCount?' - has an added session':''}`);
+      btn.addEventListener('click', () => goTo(realDate));
       rail.appendChild(btn);
     });
   }
 
+  /* ---------------- instructions ---------------- */
   // Instructions are stored one per line. Lines that start "Label: ..." get
   // the label picked out so a session reads like a recipe.
-  function detailHTML(text, cls){
+  function detailRows(text){
     const t = T(text);
-    if (!t) return '';
+    if (!t) return [];
     // One instruction per line. Plan text written as sentences is split at
     // sentence ends and semicolons, so "Round 1: ... Round 2: ..." reads as steps.
     let rows = t.split('\n').filter(Boolean);
     if (rows.length === 1) rows = splitSentences(rows[0]);
+    return rows;
+  }
+  function rowHTML(r){
+    const m = /^([A-Z][A-Za-z0-9 -]{1,14}): (.*)$/.exec(r);
+    return m ? `<b>${escapeHtml(m[1])}:</b> ${escapeHtml(m[2])}` : escapeHtml(r);
+  }
+  function detailHTML(text, cls){
+    const rows = detailRows(text);
+    if (!rows.length) return '';
     if (rows.length === 1 && !/^[A-Z][A-Za-z -]{1,14}: /.test(rows[0])) return `<div class="${cls || 'station-detail'}">${escapeHtml(rows[0])}</div>`;
-    return `<ul class="${cls || 'station-detail'} steps">${rows.map(r => {
-      const m = /^([A-Z][A-Za-z0-9 -]{1,14}): (.*)$/.exec(r);
-      return m ? `<li><b>${escapeHtml(m[1])}:</b> ${escapeHtml(m[2])}</li>` : `<li>${escapeHtml(r)}</li>`;
-    }).join('')}</ul>`;
+    return `<ul class="${cls || 'station-detail'} steps">${rows.map(r => `<li>${rowHTML(r)}</li>`).join('')}</ul>`;
+  }
+  // The numbered cues on the open exercise: the first three, the rest one tap away.
+  function cuesHTML(b){
+    const rows = detailRows(b.detail);
+    if (!rows.length) return '';
+    return `<ol class="cues">${rows.map((r, i) => `<li class="${i > 2 ? 'is-more' : ''}"><i>${i + 1}</i><span>${rowHTML(r)}</span></li>`).join('')}</ol>
+      ${rows.length > 3 ? `<button type="button" class="cue-more" data-more>All instructions (${rows.length})</button>` : ''}`;
   }
 
   function splitSentences(t){
@@ -633,23 +754,86 @@
     return null;
   }
 
+  /* ---------------- the numbers on an exercise ---------------- */
+  const STEP = { weight: 2.5, reps: 1, rpe: 1 };
+  const unitOf = b => (b && b.ex && EXLIB[b.ex]) ? EXLIB[b.ex].unit : '';
+  const hasField = (b, k) => !!(b.log && b.log.fields && b.log.fields.some(f => f.key === k));
+  const hasPace = b => hasField(b, 'distance') && hasField(b, 'time');
+  // Rest between sets, as the plan's own notes describe it.
+  function restSecs(content, b){
+    const u = unitOf(b);
+    if (u !== 'reps' && u !== 'time') return 0;
+    return content.sessionType === 'run' ? 20 : 30;
+  }
+  function fieldLabel(f){ return { weight: f.label, reps: 'reps (last set)', rpe: 'effort out of 10', distance: 'km', level: 'level / incline', cls: 'which class?' }[f.key] || f.label; }
+  // Where a + or - starts from when a box is empty.
+  function startAt(b, key, prev){
+    if (prev && toNumber(prev[key]) > 0) return toNumber(prev[key]);
+    if (key === 'reps') return parseInt(b.rx && b.rx.reps, 10) || 10;
+    if (key === 'rpe') return 6;
+    return 0;
+  }
+  // Walking and running show a pace, everything else on a machine an average speed.
+  function paceValue(b, v){
+    const km = v ? toNumber(v.distance) : NaN, secs = v ? parseLooseTime(v.time) : null;
+    if (!(km > 0) || !secs) return null;
+    return /tread|walk|run/i.test(b.name)
+      ? { n: TimeBox.format(Math.round(secs / km)), u: '/km', label: 'Your pace' }
+      : { n: (km / secs * 3600).toFixed(1), u: ' km/h', label: 'Average speed' };
+  }
+  function resultHTML(b, vals, prev){
+    const now = paceValue(b, vals), last = paceValue(b, prev);
+    if (!now && !last) return '';
+    if (!now) return `<span>Last time<br><small>${escapeHtml(prev.distance)} km in ${escapeHtml(TimeBox.format(parseLooseTime(prev.time)))}</small></span><b>${last.n}<small>${last.u}</small></b>`;
+    return `<span>${now.label}${last ? `<br><small>Last: ${last.n}${last.u}</small>` : ''}</span><b>${now.n}<small>${now.u}</small></b>`;
+  }
+  // One line for a finished or waiting exercise: what you logged, briefly.
+  function summaryHTML(b, entry, prev){
+    if (!entry) return '';
+    const out = [];
+    if (entry.weight){
+      const d = prev && prev.weight ? Math.round((toNumber(entry.weight) - toNumber(prev.weight)) * 100) / 100 : 0;
+      out.push(`${escapeHtml(entry.weight)} kg${d ? ` <em>${d > 0 ? '+' : ''}${d}</em>` : ''}`);
+    }
+    if (entry.distance) out.push(`${escapeHtml(entry.distance)} km`);
+    if (entry.time){ const s = parseLooseTime(entry.time); out.push(s ? TimeBox.format(s) : escapeHtml(entry.time)); }
+    if (entry.reps) out.push(`${escapeHtml(entry.reps)} reps`);
+    if (entry.cls) out.push(escapeHtml(String(entry.cls).slice(0, 18)));
+    if (entry.rpe) out.push(`effort ${escapeHtml(entry.rpe)}`);
+    if (entry.level) out.push(`level ${escapeHtml(entry.level)}`);
+    return out.slice(0, 2).join('<br>');
+  }
+
   function logInputHTML(block, dateStr){
     if (!block.log || !block.log.fields || !block.log.fields.length) return '';
     const fields = block.log.fields;
     const prev = getMostRecentEntry(block.name, dateStr);
-    const current = getEntryOn(block.name, dateStr) || {};
+    const saved = getEntryOn(block.name, dateStr);
+    const current = saved || {};
+    const aria = f => escapeHtml(block.name + ' ' + f.label);
+    // A weight is filled in for you (dimmed) from last time. It's only recorded
+    // when you tap the big button, or change it.
+    const prefill = !current.weight && hasField(block, 'weight') ? ((prev && prev.weight) || '') : '';
+    const attr = (f, value, extra) => `class="log-input ${extra || ''}" data-logfield="${f.key}" type="text" inputmode="${f.inputmode || 'text'}" value="${escapeHtml(value)}" aria-label="${aria(f)}" autocomplete="off"`;
 
-    const prevParts = fields.map(f => formatEntryValue(f, prev)).filter(Boolean);
-    const prevText = prevParts.length
-      ? `Last: <b>${escapeHtml(prevParts.join(' / '))}</b> (${fmtShort(prev.date)})`
-      : 'No previous log yet';
+    const steppers = fields.filter(f => STEP[f.key]);
+    const stepHTML = steppers.map(f => {
+      const pre = f.key === 'weight' ? prefill : '';
+      const val = current[f.key] !== undefined && current[f.key] !== '' ? current[f.key] : pre;
+      return `<div class="stepper" data-step="${f.key}" data-start="${startAt(block, f.key, prev)}">
+        <button type="button" data-inc="-1" aria-label="Less ${aria(f)}">−</button>
+        <label><span class="st-val"><input ${attr(f, val, pre ? 'is-prefill' : '')} ${pre ? 'data-prefill="1"' : ''} placeholder="${escapeHtml((prev && prev[f.key]) || '–')}"></span>
+          <span class="st-lab">${escapeHtml(fieldLabel(f))}${pre ? ' · not saved yet' : ''}</span></label>
+        <button type="button" data-inc="1" aria-label="More ${aria(f)}">+</button>
+      </div>`;
+    }).join('');
 
-    const inputs = fields.filter(f => !isDuration(f)).map(f => `
-      <span class="log-field">
-        <input class="log-input" data-logfield="${f.key}" type="text" inputmode="${f.inputmode || 'text'}"
-               placeholder="${escapeHtml(f.placeholder || '')}" value="${escapeHtml(current[f.key] || '')}">
-        <span class="log-field-label">${escapeHtml(f.label)}</span>
-      </span>`).join('');
+    const tiles = fields.filter(f => !isDuration(f) && !steppers.includes(f)).map(f => `
+      <label class="log-field ${f.key === 'cls' ? 'is-wide' : ''}">
+        <input ${attr(f, current[f.key] || '')} placeholder="${escapeHtml((prev && prev[f.key]) || f.placeholder || '')}">
+        <span class="log-field-label">${escapeHtml(fieldLabel(f))}</span>
+      </label>`).join('');
+
     const hasDistance = fields.some(f => f.key === 'distance');
     const durations = fields.filter(isDuration).map(f => {
       const raw = current[f.key] || '';
@@ -660,52 +844,117 @@
         .replace('class="tbox', keepRaw ? `data-raw="${escapeHtml(raw)}" class="tbox` : 'class="tbox')}
         ${keepRaw ? `<span class="log-raw">Saved as "${escapeHtml(raw)}"</span>` : ''}</div>`;
     }).join('');
-    const histCount = getExerciseHistory(block.name).length;
+    const result = hasPace(block) ? resultHTML(block, current, prev) : '';
 
     return `<div class="log-row" data-logname="${escapeHtml(block.name)}">
-      <span class="log-prev">${prevText}</span>
-      ${inputs ? `<span class="log-inputs">${inputs}</span>` : ''}
+      ${stepHTML}
+      ${tiles ? `<span class="log-inputs">${tiles}</span>` : ''}
       ${durations}
-      <span class="log-foot"><span class="log-saved" aria-live="polite"></span>${histCount >= 2 ? `<button class="log-progress" data-progress="${escapeHtml(block.name)}">Progress ›</button>` : ''}</span>
+      ${hasPace(block) ? `<div class="run-result" ${result ? '' : 'hidden'}>${result}</div>` : ''}
+      <span class="log-foot"><span class="log-saved" aria-live="polite"></span><button class="log-clear" type="button" ${saved ? '' : 'hidden'}>Clear</button></span>
     </div>`;
   }
 
-  function stationHTML(content, dateStr, idx, ticked){
-    const b = content.blocks[idx];
-    const checked = ticked === undefined ? isChecked(dateStr, idx) : !!ticked;
+  /* ---------------- a session, exercise by exercise ---------------- */
+  // The planned session and each added one are drawn the same way; only where
+  // the ticks are kept differs.
+  function planSession(day){
+    return { key: 'plan', day, content: getContentFor(day), isDone: i => isChecked(day, i), flip: i => toggleChecked(day, i) };
+  }
+  function extraSession(x, day){
+    return { key: x.id, day, content: { sessionType: x.type, blocks: extraBlocks(x) },
+      isDone: i => { const y = extrasOn(day).find(e => e.id === x.id); return !!(y && y.ticks && y.ticks[i]); },
+      flip: i => updateExtra(day, x.id, y => { if (!y.ticks) y.ticks = {}; y.ticks[i] = !y.ticks[i]; }) };
+  }
+  function nextOpen(s, after){
+    const list = checkableIndices(s.content).filter(i => !s.isDone(i));
+    const later = list.find(i => i > after);
+    return later !== undefined ? later : (list[0] !== undefined ? list[0] : null);
+  }
+  function currentOpen(s){
+    if (s.key === 'plan' && ownSession(s.day)) return null;
+    if (openSlot === null) return null;
+    if (openSlot !== undefined){
+      const b = openSlot.key === s.key ? s.content.blocks[openSlot.idx] : null;
+      return b && !isNote(b) ? openSlot.idx : null;
+    }
+    if (s.key !== 'plan' || s.day < clampISO(todayISO())) return null;    // past days stay folded
+    return nextOpen(s, -1);
+  }
+  const videoURL = q => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+
+  // "A1" and "A2" are done turn and turn about: say so on the card.
+  function pairHint(content, b){
+    const m = /^([A-D])[123]$/.exec(b.tag || '');
+    if (!m) return '';
+    const mates = content.blocks.filter(x => x !== b && x.tag && x.tag[0] === m[1] && /^[A-D][123]$/.test(x.tag));
+    if (!mates.length) return '';
+    return `<p class="ex-pair">⇄ ${mates.length > 1 ? 'Circuit' : 'Pair'} with <b>${mates.map(x => `${escapeHtml(x.tag)} ${escapeHtml(x.name)}`).join('</b> and <b>')}</b>: take turns, resting about ${restSecs(content, b) || 30} s.</p>`;
+  }
+  function nodeHTML(b, idx, checked){
+    return `<button type="button" class="station-node" aria-label="Mark ${escapeHtml(b.name)} done" aria-pressed="${checked}" data-toggle="${idx}">${PICTOGRAMS[b.pattern] || PICTOGRAMS.core}<span class="p-check">✓</span></button>`;
+  }
+  function stationHTML(s, idx, open){
+    const content = s.content, b = content.blocks[idx], dateStr = s.day;
 
     if (isNote(b)){
       return `
       <div class="station note">
         <div class="station-line"></div>
         <div class="station-node">${PICTOGRAMS['rest']}</div>
-        <div class="station-body">
-          <div class="station-name">${b.name}</div>
+        <details class="station-body">
+          <summary><span class="station-name">${escapeHtml(b.name)}</span></summary>
           ${detailHTML(b.detail)}
-        </div>
+        </details>
+      </div>`;
+    }
+    const checked = s.isDone(idx);
+    const entry = b.log ? getEntryOn(b.name, dateStr) : null;
+    const prev = b.log ? getMostRecentEntry(b.name, dateStr) : null;
+    const tag = b.tag ? `<span class="station-tag">${escapeHtml(b.tag)}</span>` : '';
+
+    if (idx !== open){
+      return `
+      <div class="station ${checked?'checked':''}" data-idx="${idx}">
+        <div class="station-line"></div>
+        ${nodeHTML(b, idx, checked)}
+        <button type="button" class="station-row" data-open="${idx}" aria-expanded="false">
+          <span class="sr-main"><span class="station-name">${tag}${escapeHtml(b.name)}</span><span class="sr-sub">${b.swappedFrom ? '⇄ ' : ''}${escapeHtml(T(b.prescription))}</span></span>
+          <span class="sr-val">${summaryHTML(b, entry, prev)}</span>
+        </button>
       </div>`;
     }
 
-    const videoLink = b.videoQuery
-      ? `<a class="station-video" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(b.videoQuery)}">Demo video ↗</a>`
-      : '';
-
+    const routine = MobilityUI.routineForBlock(b);
+    const rest = restSecs(content, b);
+    const next = nextOpen(s, idx);
+    const more = next !== null && next !== idx;
+    const hasLog = !!(b.log && b.log.fields && b.log.fields.length);
+    const go = checked ? 'Save and close' : rest ? (hasLog ? 'Save and start rest' : 'Done, start rest') : more ? (hasLog ? 'Save and next' : 'Done, next') : (hasLog ? 'Save and finish' : 'Done');
+    const lastText = prev ? b.log && b.log.fields.map(f => formatEntryValue(f, prev)).filter(Boolean).join(' / ') : '';
+    const boxes = hasLog && !hasPace(b) ? `<div class="lasts is-one"><div>Last time<b>${lastText ? `${escapeHtml(lastText)}<small>${shortDay(prev.date)}</small>` : 'Nothing yet'}</b></div></div>` : '';
+    const canSwap = b.ex && Exercises.alternatives(b.grp, b.ex, []).length;
     return `
-      <div class="station ${checked?'checked':''}" data-idx="${idx}">
+      <div class="station is-open ${checked?'checked':''}" data-idx="${idx}">
         <div class="station-line"></div>
-        <button class="station-node" aria-label="Mark ${b.name} done" data-toggle="${idx}">
-          ${PICTOGRAMS[b.pattern] || PICTOGRAMS['core']}
-          <span class="p-check">✓</span>
-        </button>
-        <div class="station-body">
-          <div class="station-name">${b.tag ? `<span class="station-tag">${escapeHtml(b.tag)}</span>` : ''}${b.name}${b.equip ? `<span class="equip equip-${b.equip}">${Exercises.EQUIP[b.equip] || ''}</span>` : ''}</div>
-          ${b.prescription ? `<div class="station-prescription">${T(b.prescription)}</div>` : ''}
-          ${b.swappedFrom ? `<div class="swapped-note">⇄ Swapped from ${escapeHtml(b.swappedFrom)} <button class="undo-swap" data-unswap="${idx}">Undo</button></div>` : ''}
-          ${detailHTML(b.detail)}
+        ${nodeHTML(b, idx, checked)}
+        <div class="station-body ex-card">
+          <div class="ex-head"><button type="button" class="ex-title" data-open="${idx}" aria-expanded="true"><span class="station-name">${tag}${escapeHtml(b.name)}</span></button>${b.equip ? `<span class="equip equip-${b.equip}">${Exercises.EQUIP[b.equip] || ''}</span>` : ''}</div>
+          ${b.prescription ? `<div class="station-prescription">${escapeHtml(T(b.prescription))}</div>` : ''}
+          ${b.swappedFrom ? `<div class="swapped-note">⇄ Swapped from ${escapeHtml(b.swappedFrom)} <button type="button" class="undo-swap" data-unswap="${idx}">Undo swap</button></div>` : ''}
+          ${pairHint(content, b)}
+          ${cuesHTML(b)}
           ${b.cue ? `<div class="station-cue">${escapeHtml(T(b.cue))}</div>` : ''}
-          <div class="station-actions">${videoLink}${b.ex && Exercises.alternatives(b.grp, b.ex, []).length ? `<button class="swap-ex-btn" data-swapex="${idx}">⇄ Swap exercise</button>` : ''}</div>
-          ${MobilityUI.routineForBlock(b) ? `<button class="routine-link" data-routine="${MobilityUI.routineForBlock(b)}">Show the moves ›</button>` : ''}
+          ${boxes}
           ${logInputHTML(b, dateStr)}
+          <button type="button" class="go-btn" data-save="${idx}">${go}</button>
+          ${canSwap ? `<button type="button" class="swap-ex-btn" data-swapex="${idx}">⇄ Swap exercise</button>` : ''}
+          <div class="ex-links">
+            ${routine ? `<button type="button" class="ex-link" data-routine="${routine}">Show the moves</button>` : ''}
+            ${b.videoQuery ? `<a class="ex-link" target="_blank" rel="noopener" href="${videoURL(b.videoQuery)}">Demo video ↗</a>` : ''}
+            ${hasLog && getExerciseHistory(b.name).length >= 2 ? `<button type="button" class="ex-link" data-progress="${escapeHtml(b.name)}">Progress ›</button>` : ''}
+            ${rest ? `<button type="button" class="ex-link" data-rest="${rest}">Rest timer ${TimeBox.format(rest)}</button>` : ''}
+          </div>
         </div>
       </div>`;
   }
@@ -721,19 +970,11 @@
           <span class="p-check">✓</span>
         </button>
         <div class="station-body">
-          <div class="station-name">${b.name}</div>
+          <div class="station-name">${escapeHtml(b.name)}</div>
           ${detailHTML(b.detail)}
           <button class="routine-link" data-routine="offday">Rest-day reset · 12 min ›</button>
         </div>
       </div>`;
-  }
-
-  function renderSwapUI(){
-    const btn = document.getElementById('swapToggleBtn');
-    document.getElementById('swapPanel').hidden = true;
-    document.getElementById('swapLockedNote').hidden = true;
-    btn.hidden = false;
-    btn.textContent = '⇄ Move sessions around this week';
   }
 
   /* ---------------- rearrange-the-week sheet ---------------- */
@@ -781,7 +1022,9 @@
   }
   function doSwap(week, a, b){
     if (!a || !b || a === b) return;
+    flushPending();
     performSwap(a, b);
+    openSlot = undefined;
     rrSelected = null;
     refreshRearrange(week, [a, b]);
   }
@@ -875,7 +1118,7 @@
       const pts = hist.map(e => ({ e, v: dur ? parseLooseTime(e[f.key]) : parseFloat(e[f.key]) })).filter(p => p.v > 0);
       if (!pts.length) return;
       const fmt = v => dur ? TimeBox.format(v) : `${Math.round(v * 10) / 10}${f.unit || ''}`;
-      const lowerBetter = dur && f.key === 'time';
+      const lowerBetter = false;
       const first = pts[0].v, last = pts[pts.length - 1].v;
       if (pts.length > 1 && first !== last){
         const better = lowerBetter ? last < first : last > first;
@@ -895,10 +1138,12 @@
 
   /* ---------------- swap an exercise ---------------- */
   function openSwapExercise(idx, opener){
+    flushPending();
     swapPicker(getContentFor(viewDate), idx, getBaseContentFor(viewDate).blocks[idx].ex, opener,
       pick => setExSwap(viewDate, idx, pick));
   }
   function openExtraSwap(extraId, idx, opener){
+    flushPending();
     const x = extrasOn(viewDate).find(e => e.id === extraId);
     if (!x) return;
     const baseId = x.blocks[idx].orig || x.blocks[idx].ex;
@@ -931,7 +1176,7 @@
 
   function openGuide(opener){
     const html = GUIDE.sections.map(s => `<section class="guide-sec"><h3>${escapeHtml(s.h)}</h3><ul>${s.p.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></section>`).join('');
-    openSheet(GUIDE.title, 'A two-minute read - reopen it any time from the Guide button.', html, opener);
+    openSheet(GUIDE.title, 'A two-minute read - reopen it any time from the ⋯ menu.', html, opener);
   }
 
   /* ---------------- "I did my own session" ---------------- */
@@ -943,134 +1188,354 @@
     const own = ownSession(viewDate);
     rail.classList.toggle('is-own', !!own);
     if (own){
-      slot.innerHTML = `<div class="own-banner"><span class="own-tick">✓</span><div><b>Own session - counted as done</b>${own.note ? `<span>${escapeHtml(own.note)}</span>` : ''}</div><button class="ac-change" id="ownUndo">Undo</button></div>`;
+      slot.innerHTML = `<div class="own-banner"><span class="own-tick">✓</span><div><b>Own session - counted as done</b>${own.note ? `<span>${escapeHtml(own.note)}</span>` : ''}</div><button class="ghost-btn" id="ownUndo">Undo</button></div>`;
       slot.querySelector('#ownUndo').addEventListener('click', () => { setOwnSession(viewDate, null); renderAll(); });
     } else if (ownEditing){
       slot.innerHTML = `<div class="own-panel">
         <label for="ownNote">What did you do instead? <small>(optional)</small></label>
         <input id="ownNote" type="text" maxlength="100" placeholder="e.g. 45 min spin class, my usual leg day">
-        <div class="own-actions"><button class="ghost-btn" id="ownCancel">Cancel</button><button class="today-btn" id="ownSave">Count today as done</button></div>
+        <div class="own-actions"><button class="ghost-btn" id="ownCancel">Cancel</button><button class="today-btn solid" id="ownSave">Count today as done</button></div>
       </div>`;
       slot.querySelector('#ownCancel').addEventListener('click', () => { ownEditing = false; renderOwnUI(content); });
       slot.querySelector('#ownSave').addEventListener('click', () => { setOwnSession(viewDate, slot.querySelector('#ownNote').value.trim()); ownEditing = false; renderAll(); });
       slot.querySelector('#ownNote').focus();
     } else {
-      slot.innerHTML = `<button class="own-btn" id="ownBtn">Doing my own session today instead</button>`;
-      slot.querySelector('#ownBtn').addEventListener('click', () => { ownEditing = true; renderOwnUI(content); });
+      slot.innerHTML = '';
     }
   }
 
   function renderHolidayUI(){
-    const content = getContentFor(viewDate);
-    const row = document.getElementById('holidayRow');
-    const btn = document.getElementById('holidayToggleBtn');
     const panel = document.getElementById('holidayPanel');
     const reasonInput = document.getElementById('holidayReasonInput');
-
-    row.hidden = false;
-    const onHoliday = isHoliday(viewDate);
-    btn.textContent = onHoliday ? '✕ Undo Holiday Mode' : '🏖 Mark as Holiday Mode';
-    btn.classList.toggle('active', onHoliday);
-    panel.hidden = !onHoliday;
-    reasonInput.value = onHoliday ? getHolidayReason(viewDate) : '';
+    const on = isHoliday(viewDate);
+    panel.hidden = !on;
+    reasonInput.value = on ? getHolidayReason(viewDate) : '';
   }
 
-  // Save whatever is typed into the log boxes under this exercise name and date.
-  function wireLogs(scope){
-    scope.querySelectorAll('.log-row').forEach(row => {
-      const name = row.getAttribute('data-logname');
-      const inputs = row.querySelectorAll('.log-input');
-      const save = () => {
-        const values = {};
-        inputs.forEach(i2 => { values[i2.getAttribute('data-logfield')] = i2.value.trim(); });
-        row.querySelectorAll('.tbox').forEach(box => {
-          const secs = TimeBox.read(box);
-          const raw = box.getAttribute('data-raw');
-          values[box.getAttribute('data-tbox')] = secs ? TimeBox.format(secs) : (raw || '');
-        });
-        if (Object.values(values).some(v => v)){
-          saveExerciseEntry(name, viewDate, values);
-          syncTwinLogs(row);
-          const ok = row.querySelector('.log-saved');
-          if (ok){ ok.textContent = 'Saved ✓'; clearTimeout(ok._t); ok._t = setTimeout(() => { ok.textContent = ''; }, 1600); }
-        }
-      };
-      inputs.forEach(inp => inp.addEventListener('change', save));
-      TimeBox.wire(row, save);
+  /* ---------------- the ⋯ menu ---------------- */
+  function openMenu(opener){
+    flushPending();
+    const content = getContentFor(viewDate);
+    const item = (id, icon, title, sub) => `<button type="button" class="menu-item" id="${id}"><i aria-hidden="true">${icon}</i><span><b>${title}</b><small>${sub}</small></span></button>`;
+    const html = `<div class="menu">
+      ${item('swapToggleBtn', '⇄', 'Move sessions around this week', 'Ticks and logs move with their session')}
+      ${item('menuAdd', '+', 'Add a session', 'An extra workout, or your own activity')}
+      ${item('holidayToggleBtn', '⛱', isHoliday(viewDate) ? 'Undo Holiday Mode' : 'Mark as Holiday Mode', isHoliday(viewDate) ? 'Count this day again' : 'Excuses this day')}
+      ${content.sessionType !== 'rest' ? item('ownBtn', '✓', ownSession(viewDate) ? 'Undo my own session' : 'I did my own session instead', ownSession(viewDate) ? 'Go back to the planned one' : 'Counts this day as done') : ''}
+      ${item('menuGuide', '?', 'How this works', 'Effort, weights and missed days')}
+      ${item('menuBackup', '⤓', 'Back up to a file', backupAgeText())}
+      ${item('menuSwitch', '☺', 'Switch profile', 'Restore a backup, see the app version')}
+    </div>`;
+    openSheet(fmtLong(viewDate), content.title, html, opener);
+    const q = id => document.getElementById(id);
+    const menu = () => q('menuBtn');
+    q('swapToggleBtn').addEventListener('click', () => openRearrange(menu()));
+    q('menuAdd').addEventListener('click', () => openAddSession(menu()));
+    q('holidayToggleBtn').addEventListener('click', () => { setHoliday(viewDate, !isHoliday(viewDate), getHolidayReason(viewDate)); closeSheet(); renderAll(); });
+    if (q('ownBtn')) q('ownBtn').addEventListener('click', () => {
+      closeSheet();
+      if (ownSession(viewDate)){ setOwnSession(viewDate, null); renderAll(); }
+      else { ownEditing = true; openSlot = null; renderAll(); q('ownSlot').scrollIntoView({ block: 'center' }); q('ownNote').focus(); }
     });
-  }
-  // The same exercise can be on screen twice (planned + added session). Both
-  // share one log entry, so copy the values across to stop one blanking the other.
-  function syncTwinLogs(row){
-    const name = row.getAttribute('data-logname');
-    const mine = row.querySelectorAll('.log-input, .tb-in');
-    document.querySelectorAll('#planView .log-row').forEach(other => {
-      if (other === row || other.getAttribute('data-logname') !== name) return;
-      other.querySelectorAll('.log-input, .tb-in').forEach((el, i) => { if (mine[i]) el.value = mine[i].value; });
-    });
+    q('menuGuide').addEventListener('click', () => openGuide(menu()));
+    q('menuBackup').addEventListener('click', () => { closeSheet(); downloadBackup(); renderBackupNudge(); });
+    q('menuSwitch').addEventListener('click', () => { closeSheet(); showProfileScreen(); });
   }
 
-  function renderDay(){
-    const slot = DAY_INDEX[viewDate].day;       // fixed calendar info (weekday name)
-    const content = getContentFor(viewDate);    // swap-aware content
-
-    document.getElementById('dhName').textContent = slot.dayName;
-    document.getElementById('dhDate').textContent = fmtShort(viewDate);
-
-    document.getElementById('prevDayBtn').disabled = viewDate <= PROGRAM_START;
-    document.getElementById('nextDayBtn').disabled = viewDate >= PROGRAM_END;
-
-    const card = document.getElementById('sessionCard');
-    card.className = `session-card type-${content.sessionType}`;
-    card.style.setProperty('--session-accent', accentVar(content.sessionType));
-
-    document.getElementById('sessionTag').className = `session-tag type-${content.sessionType}`;
-    document.getElementById('sessionTag').textContent =
-      ({ gym:'Strength', run:'Cardio', rest:'Rest', class:'Class Day' }[content.sessionType]) + (content.optional && content.sessionType !== 'rest' ? ' · Bonus' : '');
-    document.getElementById('swappedBadge').hidden = !isSwapped(viewDate);
-    document.getElementById('sessionTitle').textContent = content.title;
-    document.getElementById('sessionSubtitle').textContent = content.subtitle || '';
-
-    const links = document.getElementById('sessionLinks');
+  /* ---------------- the big card at the top of the day ---------------- */
+  const TYPE_NAME = { gym:'Strength', run:'Cardio', rest:'Rest', class:'Class Day' };
+  const stat = (big, unit, label) => `<div><b>${big}${unit ? ` <small>${unit}</small>` : ''}</b><span>${label}</span></div>`;
+  function heroStats(content){
+    const lib = content.blocks.filter(b => unitOf(b));
+    const strength = lib.filter(b => ['reps', 'time'].includes(unitOf(b)));
+    const cardioMins = lib.reduce((m, b) => {
+      const u = unitOf(b), rx = b.rx || {};
+      if (u === 'steady') return m + (rx.min || 0);
+      if (u === 'interval') return m + Math.round(5 + rx.rounds * (rx.work + rx.rest) / 60);
+      return u === 'tabata' ? m + 4 : m;
+    }, 0);
+    const cls = lib.find(b => unitOf(b) === 'class');
+    const first = strength[0] && strength[0].rx;
+    const out = [];
+    if (content.sessionType === 'rest'){
+      const b = content.blocks[0];
+      return b && b.prescription ? `<div class="hero-stats">${stat(escapeHtml(b.prescription.replace(/\s*min$/, '')), 'min', 'easy movement')}</div>` : '';
+    }
+    if (cls && cls.rx && cls.rx.min) out.push(stat(cls.rx.min, 'min', 'class'));
+    if (strength.length) out.push(stat(strength.length, '', strength.length === 1 ? 'exercise' : 'exercises'));
+    if (content.sessionType === 'gym' && first && first.sets) out.push(stat(`${first.sets} × ${first.reps || first.secs + ' s'}`, '', 'to start'));
+    if (cardioMins) out.push(stat(cardioMins, 'min', 'cardio'));
+    return out.length ? `<div class="hero-stats">${out.join('')}</div>` : '';
+  }
+  function ringBig(done, total){
+    const c = 2 * Math.PI * 26;
+    return `<svg class="hero-ring" viewBox="0 0 62 62" role="img" aria-label="${done} of ${total} done"><circle cx="31" cy="31" r="26"/>${done ? `<circle class="is-on" cx="31" cy="31" r="26" stroke-dasharray="${(c * done / total).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 31 31)"/>` : ''}<text x="31" y="38" text-anchor="middle">${done}/${total}</text></svg>`;
+  }
+  function renderHero(content){
+    const el = document.getElementById('hero');
+    const type = content.sessionType, rest = type === 'rest';
+    const idxs = checkableIndices(content);
+    const done = ownSession(viewDate) ? idxs.length : idxs.filter(i => isChecked(viewDate, i)).length;
+    const d = fromISO(viewDate).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    const compact = !rest && done > 0;
     const added = extrasOn(viewDate).length;
-    links.innerHTML = (content.sessionType === 'rest' ? '' : `<button class="routine-link pill" data-open-guide="1">How hard? Effort guide ›</button>`)
-      + `<button class="routine-link pill add-pill" data-add-session="1">+ Add a session</button>`
-      + (added ? `<button class="routine-link pill add-pill" data-goto-extra="1">${added} added ↓</button>` : '');
+    const links = rest ? [] : [['gymWarmup', 'Warm-up moves'], ['cooldown', 'Cool-down']];
+
+    el.className = `hero type-${type} ${compact ? 'is-compact' : ''}`;
+    el.innerHTML = `
+      ${!rest && idxs.length ? ringBig(done, idxs.length) : ''}
+      <p class="hero-date" id="dhDate" data-date="${viewDate}">${d}${viewDate === todayISO() ? ' · Today' : ''}</p>
+      <p class="chips"><span class="chip is-type">${TYPE_NAME[type]}</span>${rest ? '' : content.optional ? '<span class="chip is-optional">Bonus</span>' : '<span class="chip is-key">Main</span>'}${isSwapped(viewDate) ? '<span class="chip">⇄ Moved</span>' : ''}${isHoliday(viewDate) ? '<span class="chip is-hol">⛱ Holiday</span>' : ''}</p>
+      <h1 class="session-title" id="sessionTitle">${escapeHtml(content.title)}</h1>
+      ${content.subtitle && !compact ? `<p class="session-subtitle" id="sessionSubtitle">${escapeHtml(content.subtitle)}</p>` : ''}
+      ${done && done === idxs.length && !rest ? '<p class="hero-done">✓ Session complete</p>' : ''}
+      ${compact ? '' : heroStats(content)}
+      ${links.length || added ? `<div class="hero-links">${links.map(([k, label]) => `<button type="button" class="routine-link pill" data-routine="${k}">${label} ›</button>`).join('')}${rest ? '' : '<button type="button" class="routine-link pill" data-open-guide="1">How hard? ›</button>'}${added ? `<button type="button" class="routine-link pill add-pill" data-goto-extra="1">${added} added ↓</button>` : ''}</div>` : ''}`;
+    el.querySelectorAll('[data-routine]').forEach(btn => btn.addEventListener('click', () => openRoutine(btn.getAttribute('data-routine'), btn)));
+    el.querySelectorAll('[data-open-guide]').forEach(btn => btn.addEventListener('click', () => openGuide(btn)));
+    el.querySelectorAll('[data-goto-extra]').forEach(btn => btn.addEventListener('click', () => scrollToExtra()));
+  }
+
+  /* ---------------- missed sessions and breaks ---------------- */
+  // A short note only: it never changes the plan.
+  function profileStart(){ return clampISO(activeStart()); }
+  function touched(d){
+    if (ownSession(d)) return true;
+    const p = loadProgress()[d];
+    if (p && Object.values(p).some(Boolean)) return true;
+    if (extrasOn(d).some(x => x.ticks && Object.values(x.ticks).some(Boolean))) return true;
+    return Object.values(loadExerciseLog()).some(l => Array.isArray(l) && l.some(e => e && e.date === d));
+  }
+  function coachNote(){
+    const real = todayISO();
+    if (viewDate !== real || !DAY_INDEX[real]) return null;
+    if (!Store.raw(nsKey(NEWLOOK_KEY))) return { key: 'look', title: 'New look, same plan', ok: 'Got it',
+      body: 'Tap an exercise to open it. Moving sessions, holiday and "my own session" are now under the ⋯ button at the top. Your ticks and weights are all still here.' };
+    if (isHoliday(real)) return null;
+    const start = profileStart();
+    const train = d => { if (!DAY_INDEX[d]) return false; const c = getContentFor(d); return c.sessionType !== 'rest' && !c.optional; };
+    const dismissed = Store.raw(nsKey(COACH_KEY)) || '';
+    // A week with nothing logged: ease back in. Shown until two sessions are done.
+    let gapEnd = null;
+    for (let back = 0; back <= 10 && !gapEnd; back++){
+      const end = addDays(real, -back);
+      const span = [1, 2, 3, 4, 5, 6, 7].map(n => addDays(end, -n));
+      if (span.every(d => d >= start && !touched(d)) && span.filter(train).length >= 3) gapEnd = end;
+    }
+    if (gapEnd){
+      let since = 0;
+      for (let d = gapEnd; d < real; d = addDays(d, 1)) if (touched(d)) since++;
+      const key = 'gap:' + gapEnd.slice(0, 7);
+      if (since < 2 && dismissed !== key) return { key, tone: 'warn', title: 'Coming back after a week off?', ok: "I've been training",
+        body: "Go gently for your next two sessions: a bit lighter, and it's fine to do one set fewer. Then carry on as normal. No need to make up what you missed." };
+    }
+    const week = weekOf(real);
+    const missed = week.days.filter(d => d.date < real && d.date >= start && train(d.date) && !isHoliday(d.date) && !touched(d.date));
+    if (!missed.length) return null;
+    const key = 'missed:' + week.days[0].date + ':' + missed.length;
+    if (dismissed === key) return null;
+    const name = d => `${fromISO(d).toLocaleDateString('en-GB', { weekday: 'short' })} ${getContentFor(d).title}`;
+    const spare = week.days.some(d => d.date >= real && getContentFor(d.date).sessionType === 'rest');
+    return { key, title: `${missed.length === 1 ? name(missed[0].date) + " isn't" : missed.length + " sessions aren't"} ticked`, ok: 'Got it',
+      body: spare ? "No need to double up. You can move a session onto a rest day from the ⋯ menu." : "No need to double up to catch up. Just carry on with the next one." };
+  }
+  function renderCoach(){
+    const el = document.getElementById('coachNote');
+    const note = coachNote();
+    el.hidden = !note;
+    if (!note){ el.innerHTML = ''; return; }
+    el.className = 'coach ' + (note.tone === 'warn' ? 'is-warn' : '');
+    el.innerHTML = `<div><b>${escapeHtml(note.title)}</b><p>${escapeHtml(note.body)}</p></div><button type="button" id="coachOk">${escapeHtml(note.ok)}</button>`;
+    el.querySelector('#coachOk').addEventListener('click', () => {
+      if (note.key === 'look') Store.write(nsKey(NEWLOOK_KEY), '1'); else Store.write(nsKey(COACH_KEY), note.key);
+      renderCoach();
+    });
+  }
+
+  /* ---------------- the day ---------------- */
+  function renderDay(){
+    const content = getContentFor(viewDate);    // swap-aware content
+    const view = document.getElementById('planView');
+    view.className = `view type-${content.sessionType}`;
+    view.style.setProperty('--session-accent', accentVar(content.sessionType));
+    document.getElementById('sessionCard').className = `session-card type-${content.sessionType}`;
+
+    renderHero(content);
 
     const fuelSlot = document.getElementById('fuelToday');
     fuelSlot.innerHTML = FuelUI.todayCardHTML(viewDate);
+    fuelSlot.querySelectorAll('[data-open-eat]').forEach(btn => btn.addEventListener('click', () => showTab('fuel')));
 
     const rail = document.getElementById('stationRail');
+    const s = planSession(viewDate);
     if (content.sessionType === 'rest'){
       rail.innerHTML = restBlockHTML(content, viewDate);
     } else {
-      rail.innerHTML = content.blocks.map((b,i) => stationHTML(content, viewDate, i)).join('');
+      const open = currentOpen(s);
+      rail.innerHTML = content.blocks.map((b, i) => stationHTML(s, i, open)).join('');
     }
-
-    rail.querySelectorAll('[data-toggle]').forEach(elm => {
-      elm.addEventListener('click', () => {
-        const idx = Number(elm.getAttribute('data-toggle'));
-        toggleChecked(viewDate, idx);
-        renderAll();
-      });
-    });
-    wireLogs(rail);
-    rail.querySelectorAll('[data-progress]').forEach(btn => btn.addEventListener('click', () => openProgress(btn.getAttribute('data-progress'), btn)));
-    rail.querySelectorAll('[data-swapex]').forEach(btn => btn.addEventListener('click', () => openSwapExercise(Number(btn.getAttribute('data-swapex')), btn)));
-    rail.querySelectorAll('[data-unswap]').forEach(btn => btn.addEventListener('click', () => { setExSwap(viewDate, Number(btn.getAttribute('data-unswap')), null); renderAll(); }));
-    links.querySelectorAll('[data-open-guide]').forEach(btn => btn.addEventListener('click', () => openGuide(btn)));
-    [rail, links].forEach(scope => scope.querySelectorAll('[data-routine]').forEach(btn => {
-      btn.addEventListener('click', () => openRoutine(btn.getAttribute('data-routine'), btn));
-    }));
-    fuelSlot.querySelectorAll('[data-open-eat]').forEach(btn => btn.addEventListener('click', () => showTab('fuel')));
-
-    links.querySelectorAll('[data-add-session]').forEach(btn => btn.addEventListener('click', () => openAddSession(btn)));
-    links.querySelectorAll('[data-goto-extra]').forEach(btn => btn.addEventListener('click', () => scrollToExtra()));
-
+    wireSession(rail, s);
     renderOwnUI(content);
     renderExtras();
-    renderSwapUI();
     renderHolidayUI();
+  }
+
+  function wireSession(root, s){
+    const day = s.day;                           // everything here saves to the day it was drawn for
+    root.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', () => {
+      flushPending();
+      const i = Number(el.getAttribute('data-toggle'));
+      const wasOpen = currentOpen(s) === i;
+      s.flip(i);
+      if (wasOpen){ const n = nextOpen(s, i); openSlot = s.key === 'plan' ? undefined : (n === null ? null : { key: s.key, idx: n }); }
+      renderAll();
+    }));
+    root.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => {
+      flushPending();
+      const i = Number(el.getAttribute('data-open'));
+      openSlot = currentOpen(s) === i ? null : { key: s.key, idx: i };
+      renderAll();
+      revealOpen();
+    }));
+    root.querySelectorAll('[data-more]').forEach(btn => btn.addEventListener('click', () => { btn.previousElementSibling.classList.add('show-all'); btn.remove(); }));
+    root.querySelectorAll('.log-row').forEach(row => {
+      const i = Number(row.closest('.station').getAttribute('data-idx'));
+      wireLogRow(row, day, s.content.blocks[i]);
+    });
+    root.querySelectorAll('[data-save]').forEach(btn => btn.addEventListener('click', () => saveAndNext(s, root, Number(btn.getAttribute('data-save')))));
+    root.querySelectorAll('[data-rest]').forEach(btn => btn.addEventListener('click', () => RestUI.start(+btn.getAttribute('data-rest'))));
+    root.querySelectorAll('[data-progress]').forEach(btn => btn.addEventListener('click', () => openProgress(btn.getAttribute('data-progress'), btn)));
+    root.querySelectorAll('[data-routine]').forEach(btn => btn.addEventListener('click', () => openRoutine(btn.getAttribute('data-routine'), btn)));
+    root.querySelectorAll('[data-swapex]').forEach(btn => btn.addEventListener('click', () => {
+      const i = Number(btn.getAttribute('data-swapex'));
+      openSlot = { key: s.key, idx: i };
+      if (s.key === 'plan') openSwapExercise(i, btn); else openExtraSwap(s.key, i, btn);
+    }));
+    root.querySelectorAll('[data-unswap]').forEach(btn => btn.addEventListener('click', () => {
+      flushPending();
+      const i = Number(btn.getAttribute('data-unswap'));
+      openSlot = { key: s.key, idx: i };
+      if (s.key === 'plan') setExSwap(day, i, null);
+      else updateExtra(day, s.key, x => { const b = x.blocks[i]; if (b.orig){ b.ex = b.orig; delete b.orig; } });
+      renderAll();
+    }));
+  }
+
+  function revealOpen(){
+    const card = document.querySelector('#planView .station.is-open');
+    if (!card) return;
+    const top = card.getBoundingClientRect().top;
+    if (top < 8 || top > window.innerHeight * 0.45) window.scrollBy({ top: top - 72, behavior: 'smooth' });
+  }
+
+  function saveAndNext(s, root, idx){
+    const row = root.querySelector(`.station[data-idx="${idx}"] .log-row`);
+    if (row && !row._save()) return;                       // something needs fixing first
+    const was = s.isDone(idx);
+    if (!was && s.flip(idx) === false) return;
+    const rest = was ? 0 : restSecs(s.content, s.content.blocks[idx]);
+    const next = was ? null : nextOpen(s, idx);
+    openSlot = next === null ? null : { key: s.key, idx: next };
+    renderAll();
+    if (next !== null) revealOpen();
+    else if (!was){ toast('Session complete. Nice work.'); if (s.key === 'plan') window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    if (rest && next !== null && s.day === clampISO(todayISO())) RestUI.start(rest);
+  }
+
+  function say(el, msg, bad){
+    if (!el) return;
+    el.textContent = msg; el.classList.toggle('is-bad', !!bad);
+    clearTimeout(el._t);
+    if (msg && !bad) el._t = setTimeout(() => { el.textContent = ''; }, 1800);
+  }
+  // One exercise's boxes. Saves as you type (after a short pause), again when you
+  // leave a box, and again if the app is closed. Something out of range is
+  // flagged and left out; whatever was saved before stays. A dimmed, filled-in
+  // value isn't recorded until you change it or tap the big button.
+  function wireLogRow(row, day, block){
+    const name = row.getAttribute('data-logname');
+    const inputs = [...row.querySelectorAll('.log-input')], boxes = [...row.querySelectorAll('.tbox')];
+    const status = row.querySelector('.log-saved'), clear = row.querySelector('.log-clear');
+    const result = row.querySelector('.run-result');
+    let timer = null, dead = false;
+    const read = final => {
+      const old = getEntryOn(name, day), keep = k => (old && old[k]) || '';
+      const values = {}, errors = [];
+      inputs.forEach(inp => {
+        const k = inp.getAttribute('data-logfield');
+        if (inp.hasAttribute('data-prefill')){ values[k] = keep(k); return; }
+        if (inp.value.trim() === inp.defaultValue.trim()){ values[k] = inp.defaultValue.trim(); inp.classList.remove('is-bad'); return; }
+        const c = checkField(k, inp.value);
+        inp.classList.toggle('is-bad', !!c.error);
+        if (c.error){ errors.push(c.error); values[k] = keep(k); }
+        else { values[k] = c.value; if (final) inp.value = c.value; }
+      });
+      boxes.forEach(box => {
+        const k = box.getAttribute('data-tbox');
+        if (!TimeBox.valid(box)){ errors.push('Minutes and seconds only go up to 59'); values[k] = keep(k); return; }
+        const secs = TimeBox.read(box);
+        values[k] = secs ? TimeBox.format(secs) : (box.getAttribute('data-raw') || '');
+      });
+      return { old, values, errors };
+    };
+    const commit = final => {
+      if (dead) return true;
+      const { old, values, errors } = read(final);
+      if (errors.length && !final) return false;              // still typing - wait before complaining
+      const entry = Object.assign({}, old || {}, values);
+      const filled = Object.keys(entry).some(k => k !== 'date' && entry[k] !== '' && entry[k] !== undefined);
+      const same = old ? Object.keys(values).every(k => (old[k] || '') === values[k]) : !filled;
+      let ok = true;
+      if (!same){
+        if (!filled && !final) return true;
+        ok = putExerciseEntry(name, day, filled ? entry : null);
+        if (ok) clear.hidden = !filled;
+      }
+      if (!ok) say(status, 'Not saved', true);
+      else if (errors.length) say(status, errors[0] + '. Not saved.', true);
+      else if (!same) say(status, filled ? 'Saved ✓' : 'Cleared');
+      else if (status.classList.contains('is-bad')) say(status, '');
+      return ok && !errors.length;
+    };
+    const live = () => {
+      if (!result) return;
+      const html = resultHTML(block, read(false).values, getMostRecentEntry(name, day));
+      result.innerHTML = html; result.hidden = !html;
+    };
+    const finish = () => { clearTimeout(timer); pending.delete(finish); commit(true); };
+    const edit = () => { live(); pending.add(finish); clearTimeout(timer); timer = setTimeout(() => commit(false), 600); };
+    const confirm = inp => { if (inp.hasAttribute('data-prefill')){ inp.removeAttribute('data-prefill'); const shown = inp.value; inp.defaultValue = ''; inp.value = shown; inp.classList.remove('is-prefill'); const lab = inp.closest('label').querySelector('.st-lab'); if (lab) lab.textContent = lab.textContent.replace(' · not saved yet', ''); } };
+    inputs.forEach(inp => { inp.addEventListener('input', () => { confirm(inp); edit(); }); inp.addEventListener('change', finish); });
+    row.querySelectorAll('.stepper').forEach(st => {
+      const inp = st.querySelector('.log-input'), key = st.getAttribute('data-step');
+      st.querySelectorAll('[data-inc]').forEach(btn => btn.addEventListener('click', () => {
+        const dir = +btn.getAttribute('data-inc');
+        const now = toNumber(inp.value);
+        if (isNaN(now) && inp.value.trim()){ say(status, 'Tap the number to edit it', true); return; }
+        const step = key === 'weight' && (now < 20 || (now === 20 && dir < 0)) ? 1 : STEP[key];
+        const lim = LIMITS[key];
+        let v = isNaN(now) ? (+st.getAttribute('data-start') || step) : now + dir * step;
+        v = Math.round(Math.min(lim[1], Math.max(lim[0], v)) * 100) / 100;
+        confirm(inp);
+        inp.value = String(v);
+        edit();
+      }));
+    });
+    TimeBox.wire(row, finish, edit);
+    clear.addEventListener('click', () => {
+      clearTimeout(timer); pending.delete(finish);
+      const old = getEntryOn(name, day);
+      dead = true;
+      if (old && !putExerciseEntry(name, day, null)){ dead = false; return; }
+      renderAll();
+      if (old) toast(`${name} entry cleared.`, { action: 'Undo', run: () => { putExerciseEntry(name, day, old); renderAll(); } });
+    });
+    // the big button: the filled-in values count too
+    row._save = () => {
+      clearTimeout(timer); pending.delete(finish);
+      inputs.forEach(confirm);
+      return commit(true);
+    };
   }
 
   /* ---------------- added sessions ---------------- */
@@ -1096,17 +1561,17 @@
     if (x.type === 'own'){
       body = `<button class="extra-own ${done ? 'is-done' : ''}" data-own-done="1" aria-pressed="${done}">${done ? '✓ Done' : 'Tap when done'}</button>`;
     } else {
-      const content = { blocks: extraBlocks(x) };
-      body = `<div class="station-rail">${content.blocks.map((b, i) => stationHTML(content, viewDate, i, x.ticks && x.ticks[i])).join('')}</div>`;
+      const s = extraSession(x, viewDate), open = currentOpen(s);
+      body = `<div class="station-rail">${s.content.blocks.map((b, i) => stationHTML(s, i, open)).join('')}</div>`;
     }
     return `
-      <section class="session-card extra-card type-${x.type === 'own' ? 'own' : x.type}" data-extra="${x.id}" style="--session-accent:${accent}">
+      <section class="session-card extra-card type-${x.type === 'own' ? 'own' : x.type}" data-extra="${escapeHtml(x.id)}" style="--session-accent:${accent}">
         <div class="extra-head">
           <span class="session-tag extra-tag">+ Added · ${EXTRA_LABEL[x.type] || 'Session'}${done ? ' · ✓ Done' : ''}</span>
           <button class="extra-remove" data-remove="1">Remove</button>
         </div>
         <h2 class="session-title">${escapeHtml(x.title)}</h2>
-        <p class="session-subtitle">${x.type === 'own' ? (x.mins ? `${escapeHtml(x.mins)} min` : 'Extra to your plan') : 'Extra to your plan - tick each one as you go.'}</p>
+        <p class="session-subtitle">${x.type === 'own' ? (x.mins ? `${escapeHtml(x.mins)} min` : 'Extra to your plan') : 'Extra to your plan - tap each one as you go.'}</p>
         ${body}
       </section>`;
   }
@@ -1115,33 +1580,29 @@
     const slot = extraSlot();
     const list = extrasOn(viewDate);
     slot.innerHTML = list.map(extraCardHTML).join('')
-      + (list.length ? `<button class="own-btn add-more" id="addMoreBtn">+ Add another session</button>` : `<button class="own-btn add-more" id="addMoreBtn">+ Add a session</button>`);
+      + `<button type="button" class="own-btn add-more" id="addMoreBtn">+ Add ${list.length ? 'another' : 'a'} session</button>`;
     slot.querySelector('#addMoreBtn').addEventListener('click', e => openAddSession(e.currentTarget));
 
+    const day = viewDate;
     slot.querySelectorAll('.extra-card').forEach(card => {
       const id = card.getAttribute('data-extra');
-      const get = () => extrasOn(viewDate).find(e => e.id === id);
-      card.querySelectorAll('[data-toggle], [data-own-done]').forEach(btn => btn.addEventListener('click', () => {
-        const i = Number(btn.getAttribute('data-toggle') || 0);
-        updateExtra(viewDate, id, x => { if (!x.ticks) x.ticks = {}; x.ticks[i] = !x.ticks[i]; });
+      const get = () => extrasOn(day).find(e => e.id === id);
+      card.querySelectorAll('[data-own-done]').forEach(btn => btn.addEventListener('click', () => {
+        flushPending();
+        updateExtra(day, id, x => { if (!x.ticks) x.ticks = {}; x.ticks[0] = !x.ticks[0]; });
         renderAll();
       }));
       card.querySelector('[data-remove]').addEventListener('click', () => {
+        flushPending();
         const x = get();
         const started = x && x.ticks && Object.values(x.ticks).some(v => v);
         if (started && !window.confirm(`Remove ${x.title}? Its ticks will be lost. Weights you logged are kept.`)) return;
-        removeExtra(viewDate, id);
+        removeExtra(day, id);
+        openSlot = undefined;
         renderAll();
       });
-      wireLogs(card);
-      card.querySelectorAll('[data-progress]').forEach(btn => btn.addEventListener('click', () => openProgress(btn.getAttribute('data-progress'), btn)));
-      card.querySelectorAll('[data-routine]').forEach(btn => btn.addEventListener('click', () => openRoutine(btn.getAttribute('data-routine'), btn)));
-      card.querySelectorAll('[data-swapex]').forEach(btn => btn.addEventListener('click', () => openExtraSwap(id, Number(btn.getAttribute('data-swapex')), btn)));
-      card.querySelectorAll('[data-unswap]').forEach(btn => btn.addEventListener('click', () => {
-        const i = Number(btn.getAttribute('data-unswap'));
-        updateExtra(viewDate, id, x => { const b = x.blocks[i]; if (b.orig){ b.ex = b.orig; delete b.orig; } });
-        renderAll();
-      }));
+      const x = get();
+      if (x && x.type !== 'own') wireSession(card, extraSession(x, day));
     });
   }
 
@@ -1157,8 +1618,10 @@
   }
 
   function openAddSession(opener){
+    flushPending();
     const content = getContentFor(viewDate);
     const days = addableDays();
+    const day = viewDate;
     const rows = days.map((d, i) => {
       const moves = d.blocks.filter(b => b.ex).length;
       return `<button class="swap-opt" data-add="${i}">
@@ -1166,20 +1629,25 @@
         <span class="swap-opt-meta"><span class="swap-opt-rx">${escapeHtml(EXTRA_LABEL[d.sessionType] || '')} · ${moves} exercise${moves === 1 ? '' : 's'} + warm-up and cool-down</span></span>
       </button>`;
     }).join('');
-    openSheet('Add a session', `Extra for ${fmtLong(viewDate)}. ${content.sessionType === 'rest' ? 'This is a rest day in your plan.' : 'Your planned session stays as it is.'}`,
+    openSheet('Add a session', `Extra for ${fmtLong(day)}. ${content.sessionType === 'rest' ? 'This is a rest day in your plan.' : 'Your planned session stays as it is.'}`,
       `<div class="add-own">
         <label for="addOwnName">Something of your own</label>
         <input id="addOwnName" type="text" maxlength="60" placeholder="e.g. Walk, swim, spin class" autocomplete="off">
         <div class="add-own-row">
           <input id="addOwnMins" type="text" inputmode="numeric" maxlength="3" placeholder="Minutes (optional)" autocomplete="off" aria-label="Minutes (optional)">
-          <button class="today-btn" id="addOwnBtn">Add</button>
+          <button class="today-btn solid" id="addOwnBtn">Add</button>
         </div>
         <p class="add-err" id="addErr" role="alert"></p>
       </div>
       <h3 class="add-sub">Or a workout from your plan</h3>
       <div class="swap-list">${rows}</div>`, opener);
     const finish = extra => {
-      const id = addExtra(viewDate, extra);
+      const id = addExtra(day, extra);
+      if (extra.type !== 'own'){
+        const x = extrasOn(day).find(e => e.id === id);
+        const first = x ? checkableIndices({ blocks: extraBlocks(x) })[0] : undefined;
+        openSlot = first === undefined ? null : { key: id, idx: first };
+      }
       sheetOpener = null;
       closeSheet();
       renderAll();
@@ -1200,6 +1668,8 @@
     body.querySelectorAll('.add-own input').forEach(inp => inp.addEventListener('keydown', e => { if (e.key === 'Enter') addOwn(); }));
   }
 
+  // Rest days, bonus sessions and holidays never count against you, and today
+  // only counts once it's done.
   function renderFooter(){
     const real = todayISO();
     let cursor = real > PROGRAM_END ? PROGRAM_END : (real < PROGRAM_START ? null : real);
@@ -1219,53 +1689,85 @@
     const extraDone = FLAT_DATES.filter(d => d <= through).reduce((n, d) => n + doneExtras(d), 0);
     document.getElementById('doneCount').textContent = totalDone + extraDone;
 
-    if (real >= PROGRAM_START){
-      const elapsed = FLAT_DATES.filter(d => d <= through && countsAsPlanned(d));
-      const done = elapsed.filter(d => isDayComplete(d)).length;
-      const pct = elapsed.length ? Math.round((done / elapsed.length) * 100) : 0;
-      document.getElementById('pctNum').textContent = pct + '%';
-    } else {
-      document.getElementById('pctNum').textContent = '—';
-    }
+    const counted = real >= PROGRAM_START ? FLAT_DATES.filter(d => d <= through && countsAsPlanned(d) && (d < real || isDayComplete(d))) : [];
+    const done = counted.filter(isDayComplete).length;
+    document.getElementById('pctNum').textContent = counted.length ? Math.round(done / counted.length * 100) + '%' : '-';
+    document.getElementById('statsNote').textContent = counted.length ? `${done} of ${counted.length} planned sessions done since ${fmtShort(profileStart())}` : '';
+  }
+
+  /* ---------------- backup reminder ---------------- */
+  function lastBackup(){ const t = Store.raw(BACKUP_KEY); return t && !isNaN(new Date(t)) ? new Date(t) : null; }
+  function backupAgeText(){ const b = lastBackup(); return b ? `Last backup: ${fmtShort(toISO(b))}` : 'No backup yet'; }
+  function daysSince(d){ return Math.round((fromISO(todayISO()) - fromISO(toISO(d))) / 86400000); }
+  function renderBackupAge(){
+    const b = lastBackup();
+    document.getElementById('backupAge').textContent = b ? `Last backup from this phone: ${fmtShort(toISO(b))}.` : 'No backup made from this phone yet.';
+    document.getElementById('appVersion').textContent = `App version ${window.FIT_BUILD}`;
+  }
+  function renderBackupNudge(){
+    const el = document.getElementById('backupNudge');
+    const b = lastBackup(), snooze = Store.raw(BACKUP_SNOOZE_KEY) || '';
+    const prog = loadProgress(), used = Object.keys(prog).filter(d => Store.isObj(prog[d]) && Object.values(prog[d]).some(Boolean)).length;
+    const due = used >= 3 && snooze <= todayISO() && (!b || daysSince(b) >= 14);
+    el.hidden = !due;
+    if (!due) return;
+    el.innerHTML = `<span><b>Back up your training</b>${b ? `Your last backup was ${daysSince(b)} days ago.` : 'Your log only lives on this phone.'} It takes one tap.</span>
+      <button class="install-btn" id="bnGo">Back up</button><button class="install-x" id="bnLater" aria-label="Remind me in a week">×</button>`;
+    el.querySelector('#bnGo').addEventListener('click', () => { downloadBackup(); renderBackupNudge(); });
+    el.querySelector('#bnLater').addEventListener('click', () => { Store.write(BACKUP_SNOOZE_KEY, addDays(todayISO(), 7)); renderBackupNudge(); });
   }
 
   function renderAll(){
+    flushPending();
+    renderBackupNudge();
     renderBanner();
-    renderPhaseCard();
+    renderWeekHead();
     renderWeekRail();
+    renderCoach();
     renderDay();
+    updateToday();
     renderFooter();
   }
 
   /* ---------------- events ---------------- */
-  document.getElementById('prevDayBtn').addEventListener('click', () => {
-    viewDate = clampISO(addDays(viewDate, -1));
-    swapPanelOpen = false; ownEditing = false;
-    renderAll();
+  document.getElementById('prevWeekBtn').addEventListener('click', () => goTo(addDays(viewDate, -7)));
+  document.getElementById('nextWeekBtn').addEventListener('click', () => goTo(addDays(viewDate, 7)));
+  document.getElementById('menuBtn').addEventListener('click', e => openMenu(e.currentTarget));
+  document.getElementById('todayBtn').addEventListener('click', () => goTo(todayISO()));
+
+  // Left open overnight: move on to the new day. Never while something is being typed.
+  let shownToday = todayISO();
+  function checkNewDay(){
+    const now = todayISO();
+    if (now === shownToday || document.getElementById('mainApp').hidden) return;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement || {}).tagName || '') && !document.hidden && document.hasFocus()) return;
+    const wasToday = viewDate === clampISO(shownToday);
+    flushPending();
+    shownToday = now;
+    if (wasToday){ if (!document.getElementById('sheet').hidden) closeSheet(); viewDate = clampISO(now); ownEditing = false; openSlot = undefined; }
+    if (currentTab === 'plan') renderAll(); else showTab(currentTab);
+  }
+  setInterval(checkNewDay, 30000);
+  window.addEventListener('focus', checkNewDay);
+  window.addEventListener('pageshow', checkNewDay);
+  window.addEventListener('pagehide', flushPending);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushPending();
+    else { if (document.activeElement && document.activeElement.blur && todayISO() !== shownToday) document.activeElement.blur(); checkNewDay(); checkForUpdate(); }
   });
-  document.getElementById('nextDayBtn').addEventListener('click', () => {
-    viewDate = clampISO(addDays(viewDate, 1));
-    swapPanelOpen = false; ownEditing = false;
-    renderAll();
-  });
-  document.getElementById('todayBtn').addEventListener('click', () => {
-    viewDate = clampISO(todayISO());
-    swapPanelOpen = false; ownEditing = false;
-    renderAll();
-  });
-  document.getElementById('swapToggleBtn').addEventListener('click', (e) => openRearrange(e.currentTarget));
-  document.getElementById('guideBtn').addEventListener('click', (e) => openGuide(e.currentTarget));
   document.getElementById('switchProfileBtn').addEventListener('click', () => {
     closeSheet();
     showProfileScreen();
   });
-  document.getElementById('holidayToggleBtn').addEventListener('click', () => {
-    setHoliday(viewDate, !isHoliday(viewDate), getHolidayReason(viewDate));
-    renderAll();
+  document.getElementById('holidayReasonInput').addEventListener('input', (e) => {
+    const day = viewDate, box = e.target;
+    pending.forEach(fn => { if (fn.holiday) pending.delete(fn); });
+    const text = box.value.trim();
+    const save = () => { pending.delete(save); if (isHoliday(day)) setHoliday(day, true, text); };
+    save.holiday = true;
+    pending.add(save);
   });
-  document.getElementById('holidayReasonInput').addEventListener('change', (e) => {
-    if (isHoliday(viewDate)) setHoliday(viewDate, true, e.target.value.trim());
-  });
+  document.getElementById('holidayReasonInput').addEventListener('change', flushPending);
   document.querySelectorAll('.tabbar .tab').forEach(b => b.addEventListener('click', () => {
     const t = b.getAttribute('data-tab');
     showTab(t, t === 'mobility' ? { fromDay: true } : {});
@@ -1275,65 +1777,52 @@
   document.getElementById('addProfileBtn').addEventListener('click', addProfileFromInput);
 
   /* ---------------- backup & restore (every profile on this device) ---------------- */
-  const BACKUP_APP = 'fit-daily';
   function dataStatus(msg, isError){
     const el = document.getElementById('dataStatus');
     el.textContent = msg;
     el.classList.toggle('is-error', !!isError);
   }
-  function collectBackup(){
-    const data = {};
-    for (let i = 0; i < localStorage.length; i++){
-      const k = localStorage.key(i);
-      if (k && k.startsWith('fit')) data[k] = localStorage.getItem(k);
-    }
-    return { app: BACKUP_APP, version: 1, exportedAt: new Date().toISOString(), data };
-  }
   function downloadBackup(){
+    flushPending();
     try {
-      const blob = new Blob([JSON.stringify(collectBackup(), null, 1)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(Store.collect(), null, 1)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `fit-daily-backup-${todayISO()}.json`;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      dataStatus('Backup saved - look in your downloads for fit-daily-backup-' + todayISO() + '.json.');
+      Store.write(BACKUP_KEY, new Date().toISOString());
+      renderBackupAge();
+      dataStatus('Backup made. Look in your downloads for fit-daily-backup-' + todayISO() + '.json.');
+      toast('Backup made. It\'s in your downloads.');
     } catch(e){
       dataStatus('Could not create the backup file on this browser.', true);
+      toast('Could not create the backup file on this browser.', { bad: true });
     }
-  }
-  function parseBackup(text){
-    let obj;
-    try { obj = JSON.parse(text); } catch(e){ return { error: "That file isn't a C's Fitness App backup (it isn't valid JSON)." }; }
-    if (!obj || obj.app !== BACKUP_APP || !obj.data || typeof obj.data !== 'object') return { error: "That file isn't a C's Fitness App backup." };
-    const keys = Object.keys(obj.data);
-    if (!keys.length || keys.some(k => !k.startsWith('fit') || typeof obj.data[k] !== 'string')) return { error: 'That backup file looks damaged - nothing was changed.' };
-    let profiles = [];
-    try { profiles = JSON.parse(obj.data[PROFILES_KEY] || '[]'); } catch(e){ return { error: 'That backup file looks damaged - nothing was changed.' }; }
-    if (!Array.isArray(profiles)) return { error: 'That backup file looks damaged - nothing was changed.' };
-    return { obj, profiles };
   }
   function restoreFromText(text){
-    const parsed = parseBackup(text);
-    if (parsed.error){ dataStatus(parsed.error, true); return false; }
-    const names = parsed.profiles.map(p => p.name).join(', ') || 'no profiles';
-    const when = parsed.obj.exportedAt ? new Date(parsed.obj.exportedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'an unknown date';
-    if (!window.confirm(`Replace everything on this device with the backup from ${when}? Profiles in it: ${names}.`)) {
-      dataStatus('Restore cancelled - nothing was changed.');
+    const c = Store.check(text);
+    if (c.error){ dataStatus(c.error, true); return false; }
+    const names = c.profiles.map(p => p.name).join(', ');
+    const when = c.obj.exportedAt && !isNaN(new Date(c.obj.exportedAt)) ? new Date(c.obj.exportedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : 'an unknown date';
+    const size = `${c.days} day${c.days === 1 ? '' : 's'} ticked and ${c.logs} log entries`;
+    if (!window.confirm(`Replace everything on this device with the backup from ${when}?\n\nIt holds ${names}: ${size}.`)){
+      dataStatus('Restore cancelled. Nothing was changed.');
       return false;
     }
-    const existing = [];
-    for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (k && k.startsWith('fit')) existing.push(k); }
-    try {
-      existing.forEach(k => localStorage.removeItem(k));
-      Object.entries(parsed.obj.data).forEach(([k, v]) => localStorage.setItem(k, v));
-    } catch(e){
-      dataStatus('This browser would not save the restored data (storage full or blocked).', true);
+    const res = Store.replaceAll(c.obj.data);
+    if (!res.ok){
+      dataStatus(res.intact ? "The restore didn't fit in this browser's storage, so everything was put back as it was." : "The restore failed part-way. Keep your backup file and try again before using the app.", true);
       return false;
     }
-    dataStatus(`Restored ${parsed.profiles.length} profile${parsed.profiles.length === 1 ? '' : 's'}: ${names}.`);
+    dataStatus(`Restored ${names}: ${size}.`);
     boot();
+    toast(`Backup from ${when} restored: ${size}.`, { ms: 15000, action: 'Undo', run: () => {
+      const back = Store.replaceAll(res.before);
+      boot();
+      toast(back.ok ? 'Restore undone. Everything is as it was before.' : "Couldn't undo the restore.", { bad: !back.ok });
+    } });
     return true;
   }
   document.getElementById('backupBtn').addEventListener('click', downloadBackup);
@@ -1353,9 +1842,7 @@
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     installPrompt = e;
-    let dismissed = false;
-    try { dismissed = localStorage.getItem(INSTALL_DISMISSED_KEY) === '1'; } catch(err){}
-    if (!dismissed) document.getElementById('installBanner').hidden = false;
+    if (Store.raw(INSTALL_DISMISSED_KEY) !== '1') document.getElementById('installBanner').hidden = false;
   });
   window.addEventListener('appinstalled', () => { document.getElementById('installBanner').hidden = true; });
   document.getElementById('installBtn').addEventListener('click', async () => {
@@ -1366,15 +1853,58 @@
     document.getElementById('installBanner').hidden = true;
   });
   document.getElementById('installDismiss').addEventListener('click', () => {
-    try { localStorage.setItem(INSTALL_DISMISSED_KEY, '1'); } catch(err){}
+    Store.write(INSTALL_DISMISSED_KEY, '1');
     document.getElementById('installBanner').hidden = true;
   });
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  // The saved copy opens straight away. A new version downloads in the background,
+  // is checked file by file, and then waits until "Update" is tapped.
+  let swReg = null, reloading = false, lastCheck = 0;
+  const build = window.FIT_BUILD;
+  function askBuild(worker){
+    return new Promise(res => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = e => res(e.data);
+      setTimeout(() => res(null), 2000);
+      worker.postMessage({ type: 'build' }, [ch.port2]);
+    });
   }
+  async function onWaiting(worker){
+    if (!worker) return;
+    if (await askBuild(worker) === build){ worker.postMessage({ type: 'activate' }); return; }   // same version as this page: just switch over
+    const bar = document.getElementById('updateBar');
+    bar.hidden = false;
+    document.getElementById('updateBtn').onclick = () => {
+      flushPending();
+      reloading = true;
+      worker.postMessage({ type: 'activate' });
+      setTimeout(() => location.reload(), 4000);
+    };
+  }
+  function checkForUpdate(){
+    if (!swReg || Date.now() - lastCheck < 600000) return;
+    lastCheck = Date.now();
+    swReg.update().catch(() => {});
+  }
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloading) location.reload(); });
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+        swReg = reg; lastCheck = Date.now();
+        if (reg.waiting && navigator.serviceWorker.controller) onWaiting(reg.waiting);
+        reg.addEventListener('updatefound', () => {
+          const w = reg.installing;
+          if (w) w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) onWaiting(w); });
+        });
+      }).catch(() => {});
+    });
+  }
+  // Ask the browser not to clear this site's data when the phone runs low on space.
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch(e){}
   document.getElementById('newProfileName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') addProfileFromInput();
   });
 
-  boot();
+  window.FIT_BOOT = boot;      // started by index.html once every file has been checked
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['app'] = 'v5'; /* end fit v5 */

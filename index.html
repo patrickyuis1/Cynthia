@@ -13,7 +13,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/favicon-64.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=5">
+<script>window.FIT_BUILD = "v5";</script>
 </head>
 <body>
 
@@ -41,6 +42,8 @@
           <button id="restoreBtn" class="data-btn">Restore from a file</button>
           <input type="file" id="restoreInput" accept="application/json,.json" hidden>
         </div>
+        <p class="data-age" id="backupAge"></p>
+        <p class="data-age" id="appVersion"></p>
         <p class="data-status" id="dataStatus" role="status" aria-live="polite"></p>
       </div>
     </div>
@@ -50,19 +53,19 @@
 
   <header class="app-header">
     <div class="header-top">
-      <div class="brand-row">
-        <div class="brand">C's <span>FITNESS APP</span></div>
-        <div class="profile-chip" id="activeProfileName">—</div>
-      </div>
+      <div class="brand">C's <span>FITNESS APP</span></div>
       <div class="header-actions">
-        <button id="guideBtn" class="ghost-btn">Guide</button>
-        <button id="switchProfileBtn" class="ghost-btn">Switch</button>
-        <button id="todayBtn" class="today-btn">Today</button>
+        <button id="switchProfileBtn" class="ava" aria-label="Switch profile">C</button>
+        <button id="menuBtn" class="ico-btn" aria-label="Day options: move, add, holiday, backup, guide" aria-haspopup="dialog"><i></i><i></i><i></i></button>
       </div>
     </div>
   </header>
 
+  <div class="update-bar" id="updateBar" hidden><span><b>Update ready.</b> Your log stays exactly as it is.</span><button class="install-btn" id="updateBtn">Update</button></div>
+
   <div id="planView" class="view">
+
+    <div class="install-banner nudge" id="backupNudge" hidden></div>
 
     <div class="install-banner" id="installBanner" hidden>
       <span>Install C's Fitness App on your phone - it opens like an app and works with no signal.</span>
@@ -70,16 +73,10 @@
       <button id="installDismiss" class="install-x" aria-label="Dismiss">×</button>
     </div>
 
-    <div class="phase-card">
-      <div class="phase-row">
-        <div class="phase-name" id="phaseName">—</div>
-        <div class="phase-week" id="phaseWeek">—</div>
-      </div>
-      <div class="phase-bar"><div class="phase-bar-fill" id="phaseBarFill" style="width:0%"></div></div>
-      <div class="phase-meta">
-        <span id="raceCountdown" class="phase-focus">—</span>
-        <span id="adherenceStat">—</span>
-      </div>
+    <div class="week-head">
+      <button type="button" class="wk-nav" id="prevWeekBtn" aria-label="Previous week">‹</button>
+      <div class="week-head-text"><b id="phaseName">—</b><span id="phaseWeek">—</span></div>
+      <button type="button" class="wk-nav" id="nextWeekBtn" aria-label="Next week">›</button>
     </div>
 
   <nav class="week-rail" id="weekRail" aria-label="This week"></nav>
@@ -87,37 +84,18 @@
   <main id="mainView">
     <div id="startBanner"></div>
 
-    <div class="day-nav">
-      <button class="day-nav-btn" id="prevDayBtn" aria-label="Previous day">‹</button>
-      <div class="day-heading">
-        <div class="dh-name" id="dhName">—</div>
-        <div class="dh-date" id="dhDate">—</div>
-      </div>
-      <button class="day-nav-btn" id="nextDayBtn" aria-label="Next day">›</button>
-    </div>
+    <div class="coach" id="coachNote" hidden></div>
 
-    <div class="swap-row">
-      <button class="swap-toggle-btn" id="swapToggleBtn" hidden>⇄ Swap with another day this week</button>
-      <div class="swap-locked-note" id="swapLockedNote" hidden>Swapping is locked during race week.</div>
-    </div>
-    <div class="swap-panel" id="swapPanel" hidden></div>
-
-    <div class="holiday-row" id="holidayRow">
-      <button class="holiday-toggle-btn" id="holidayToggleBtn">🏖 Mark as Holiday Mode</button>
-    </div>
     <div class="holiday-panel" id="holidayPanel" hidden>
-      <p class="holiday-panel-text">This day is excused — it won't break your streak or count against adherence.</p>
+      <p class="holiday-panel-text">This day is excused — it won't break your streak or count against you.</p>
       <input type="text" id="holidayReasonInput" placeholder="Reason (optional) — e.g. travelling, no gym access" maxlength="80" autocomplete="off">
     </div>
+
+    <section class="hero" id="hero"></section>
 
     <div id="fuelToday"></div>
 
     <section class="session-card" id="sessionCard">
-      <span class="session-tag" id="sessionTag">—</span>
-      <span class="swapped-badge" id="swappedBadge" hidden>⇄ moved</span>
-      <h1 class="session-title" id="sessionTitle">—</h1>
-      <p class="session-subtitle" id="sessionSubtitle"></p>
-      <div class="session-links" id="sessionLinks"></div>
       <div class="station-rail" id="stationRail"></div>
       <div id="ownSlot"></div>
     </section>
@@ -127,23 +105,25 @@
     <div class="streak-row">
       <div class="streak-card">
         <div class="streak-num" id="streakNum">0</div>
-        <div class="streak-label">Session Streak</div>
+        <div class="streak-label">In a row</div>
       </div>
       <div class="streak-card">
         <div class="streak-num" id="doneCount">0</div>
-        <div class="streak-label">Sessions Done</div>
+        <div class="streak-label">Sessions done</div>
       </div>
       <div class="streak-card">
-        <div class="streak-num" id="pctNum">0%</div>
-        <div class="streak-label">Adherence</div>
+        <div class="streak-num" id="pctNum">-</div>
+        <div class="streak-label">Training done</div>
       </div>
     </div>
+    <p class="stats-note" id="statsNote"></p>
   </footer>
 
   </div>
 
   <div id="fuelView" class="view" hidden></div>
   <div id="mobilityView" class="view" hidden></div>
+  <div id="progressView" class="view" hidden></div>
 
   <nav class="tabbar" aria-label="Sections">
     <button class="tab is-active" data-tab="plan" aria-current="page">
@@ -157,6 +137,10 @@
     <button class="tab" data-tab="mobility">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="13" cy="4.5" r="1.8"/><path d="M12.5 7.5l-2 6 4.5 2.5 1 5M10.5 13.5L6 20M11.8 9.5l5.2-1.5M11.5 9.8L6.5 8"/></svg>
       <span>Mobility</span>
+    </button>
+    <button class="tab" data-tab="progress">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-4M12.5 16V8M17 16v-7"/></svg>
+      <span>Progress</span>
     </button>
   </nav>
 
@@ -179,18 +163,74 @@
 
 </div>
 
-<script src="js/pictograms.js"></script>
-<script src="js/pictograms-mobility.js"></script>
-<script src="js/pictograms-fit.js"></script>
-<script src="js/exercise-data.js"></script>
-<script src="js/exercises.js"></script>
-<script src="js/program-data.js"></script>
-<script src="js/guide.js"></script>
-<script src="js/routines-data.js"></script>
-<script src="js/timebox.js"></script>
-<script src="js/fuel-data.js"></script>
-<script src="js/fuel.js"></script>
-<script src="js/mobility.js"></script>
-<script src="js/app.js"></script>
+<div class="dock" id="dock">
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="restBar" class="rest-bar" hidden></div>
+  <button type="button" id="todayBtn" class="today-fab" hidden>↩ Back to today</button>
+</div>
+
+<!-- Shown instead of a blank page if a file is missing, half-loaded or from another version. -->
+<div id="loadFail" style="display:none;position:fixed;inset:0;z-index:99;background:#0F1115;color:#F2F1ED;font:16px/1.5 system-ui,sans-serif;padding:12vh 24px 24px">
+  <div style="max-width:420px;margin:0 auto">
+    <h1 style="font-size:24px;line-height:1.2;margin:0 0 12px">The app didn't load fully</h1>
+    <p style="margin:0 0 10px"><b>Your training log is safe.</b> It's stored on this phone and nothing has been changed.</p>
+    <p style="margin:0 0 22px;color:#AEB2BC">This usually means a file is still downloading or an update is part-way through. Wait a minute, then try again.</p>
+    <button id="lfRetry" style="width:100%;min-height:52px;border:0;border-radius:12px;background:#FF7A59;color:#2A0E06;font:700 16px system-ui,sans-serif;margin-bottom:10px">Try again</button>
+    <button id="lfBackup" style="width:100%;min-height:52px;border:1px solid #3A3E47;border-radius:12px;background:none;color:#F2F1ED;font:600 16px system-ui,sans-serif">Save a backup of my log</button>
+    <p id="lfWhy" style="margin:22px 0 0;font-size:13px;color:#8A8E98"></p>
+  </div>
+</div>
+
+<script src="js/pictograms.js?v=5"></script>
+<script src="js/pictograms-mobility.js?v=5"></script>
+<script src="js/pictograms-fit.js?v=5"></script>
+<script src="js/exercise-data.js?v=5"></script>
+<script src="js/exercises.js?v=5"></script>
+<script src="js/program-data.js?v=5"></script>
+<script src="js/guide.js?v=5"></script>
+<script src="js/routines-data.js?v=5"></script>
+<script src="js/store.js?v=5"></script>
+<script src="js/timebox.js?v=5"></script>
+<script src="js/fuel-data.js?v=5"></script>
+<script src="js/fuel.js?v=5"></script>
+<script src="js/mobility.js?v=5"></script>
+<script src="js/rest.js?v=5"></script>
+<script src="js/progress.js?v=5"></script>
+<script src="js/app.js?v=5"></script>
+<script>
+/* Start the app only when every file has arrived, complete and from the same version. */
+(function(){
+  var build = window.FIT_BUILD, files = window.FIT_FILES || {};
+  var need = ['pictograms', 'pictograms-mobility', 'pictograms-fit', 'exercise-data', 'exercises', 'program-data', 'guide', 'routines-data', 'store', 'timebox', 'fuel-data', 'fuel', 'mobility', 'rest', 'progress', 'app'];
+  var bad = need.filter(function(f){ return files[f] !== build; });
+  if (getComputedStyle(document.documentElement).getPropertyValue('--build').indexOf(build) < 0) bad.push('style');
+  function fail(why){
+    document.getElementById('app').style.display = 'none';
+    document.getElementById('loadFail').style.display = 'block';
+    document.getElementById('lfWhy').textContent = 'Version ' + build + '. ' + why;
+    document.getElementById('lfRetry').onclick = function(){
+      var go = function(){ location.reload(); };
+      if (!navigator.onLine) return go();
+      // Online: throw away the saved copies of the app's files (never the training log) and fetch fresh ones.
+      var fresh = [].slice.call(document.querySelectorAll('script[src], link[rel=stylesheet]')).map(function(n){ return fetch(n.src || n.href, { cache: 'reload' }); });
+      Promise.all(fresh.concat(!('serviceWorker' in navigator) ? [] : [
+        navigator.serviceWorker.getRegistration().then(function(r){ return r && r.unregister(); }),
+        window.caches ? caches.keys().then(function(k){ return Promise.all(k.filter(function(n){ return n.indexOf('fit-daily-') === 0; }).map(function(n){ return caches.delete(n); })); }) : 0
+      ])).then(go, go);
+    };
+    document.getElementById('lfBackup').onclick = function(){
+      var data = {}, i, k;
+      for (i = 0; i < localStorage.length; i++){ k = localStorage.key(i); if (k && k.indexOf('fit') === 0) data[k] = localStorage.getItem(k); }
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'fit-daily', version: 1, exportedAt: new Date().toISOString(), data: data }, null, 1)], { type: 'application/json' }));
+      a.download = 'fit-daily-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+  }
+  if (bad.length) return fail('Waiting for: ' + bad.join(', ') + '.');
+  try { window.FIT_BOOT(); } catch(e){ fail('Error: ' + (e && e.message)); }
+})();
+</script>
 </body>
 </html>
+<!-- end fit v5 -->

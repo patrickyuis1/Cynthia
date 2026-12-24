@@ -84,3 +84,5 @@ const Exercises = (function(){
 
   return { EQUIP, byName, resolve, alternatives, fields, isLoaded };
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['exercises'] = 'v5'; /* end fit v5 */

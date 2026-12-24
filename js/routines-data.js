@@ -51,3 +51,5 @@ const ROUTINES = {
   },
 };
 const ROUTINE_ORDER = ["gymWarmup", "cooldown", "offday"];
+
+(window.FIT_FILES = window.FIT_FILES || {})['routines-data'] = 'v5'; /* end fit v5 */

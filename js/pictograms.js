@@ -329,3 +329,5 @@ const PICTOGRAMS = {
 };
 
 if (typeof module !== 'undefined') { module.exports = { PICTOGRAMS }; }
+
+(window.FIT_FILES = window.FIT_FILES || {})['pictograms'] = 'v5'; /* end fit v5 */

@@ -8,12 +8,8 @@ const FuelUI = (function(){
   let ctx = null;
 
   function init(c){ ctx = c; }
-  function settings(){
-    try { return JSON.parse(localStorage.getItem(ctx.nsKey(SETTINGS_KEY))) || {}; } catch(e){ return {}; }
-  }
-  function saveSettings(s){
-    try { localStorage.setItem(ctx.nsKey(SETTINGS_KEY), JSON.stringify(s)); } catch(e){}
-  }
+  function settings(){ return ctx.readObj(SETTINGS_KEY); }
+  function saveSettings(s){ ctx.writeObj(SETTINGS_KEY, s); }
   function weight(){
     const w = parseFloat(settings().weight);
     return (w >= 35 && w <= 200) ? w : null;
@@ -55,10 +51,14 @@ const FuelUI = (function(){
         </section>`).join('')}`;
     const inp = el.querySelector('#eatWeight');
     if (inp) inp.addEventListener('change', () => {
-      const s = settings(); s.weight = inp.value.replace(',', '.').trim(); saveSettings(s);
+      const typed = inp.value.replace(',', '.').trim();
+      if (typed && !(/^\d+(\.\d+)?$/.test(typed) && +typed >= 35 && +typed <= 200)){ ctx.toast('Weight should be 35-200 kg. Not saved.', { bad: true }); inp.value = weight() || ''; return; }
+      const s = settings(); s.weight = typed; saveSettings(s);
       renderTab(el);
     });
   }
 
   return { init, todayCardHTML, renderTab, select(){}, raceWindowFor(){ return null; } };
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['fuel'] = 'v5'; /* end fit v5 */

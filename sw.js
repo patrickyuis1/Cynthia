@@ -1,12 +1,13 @@
-/* C's Fitness App service worker - keeps a copy of the app on the phone so it
-   opens with no signal. Online: always fetches the latest files (and
-   refreshes the copy); if the network is slow or missing, serves the copy.
-   Bump VERSION whenever files change so old copies are cleared. */
-const VERSION = 'fit-daily-v4';
-const SHELL = [
-  './',
+/* C's Fitness App service worker - keeps a full copy of the app on the phone.
+   The copy opens straight away, with or without signal. When a new version is
+   uploaded it downloads in the background, every file is checked (complete, and
+   from the same version), and only then can it take over. A half-finished
+   upload is ignored and the working copy stays.
+   VERSION is set by stamp.py along with the stamp at the end of every file. */
+const BUILD = 'v5';
+const VERSION = 'fit-daily-' + BUILD;
+const TEXT = [
   'index.html',
-  'manifest.webmanifest',
   'css/style.css',
   'js/pictograms.js',
   'js/pictograms-mobility.js',
@@ -16,11 +17,17 @@ const SHELL = [
   'js/program-data.js',
   'js/guide.js',
   'js/routines-data.js',
+  'js/store.js',
   'js/timebox.js',
   'js/fuel-data.js',
   'js/fuel.js',
   'js/mobility.js',
+  'js/rest.js',
+  'js/progress.js',
   'js/app.js',
+];
+const OTHER = [
+  'manifest.webmanifest',
   'fonts/bebas-neue-latin-400-normal.woff2',
   'fonts/ibm-plex-sans-latin-400-normal.woff2',
   'fonts/ibm-plex-sans-latin-500-normal.woff2',
@@ -33,13 +40,31 @@ const SHELL = [
   'icons/apple-touch-icon.png',
   'icons/favicon-64.png',
 ];
-const NETWORK_TIMEOUT_MS = 3000;
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+async function fetchChecked(file, isText){
+  const res = await fetch(`${file}?v=${BUILD}`, { cache: 'reload' });
+  if (!res.ok) throw new Error(`${file}: ${res.status}`);
+  if (isText){
+    const end = (await res.clone().text()).trimEnd().slice(-40);
+    if (!end.includes(`end fit ${BUILD} `)) throw new Error(`${file}: incomplete or a different version`);
+  }
+  return res;
+}
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const got = await Promise.all([...TEXT.map(f => fetchChecked(f, true).then(r => [f, r])), ...OTHER.map(f => fetchChecked(f, false).then(r => [f, r]))]);
+    const cache = await caches.open(VERSION);
+    await Promise.all(got.map(([f, r]) => cache.put(f, r)));
+  })());
 });
 
-self.addEventListener('activate', (event) => {
+self.addEventListener('message', event => {
+  const d = event.data || {};
+  if (d.type === 'activate') self.skipWaiting();
+  if (d.type === 'build' && event.ports[0]) event.ports[0].postMessage(BUILD);
+});
+
+self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
       .then(keys => Promise.all(keys.filter(k => k.startsWith('fit-daily-') && k !== VERSION).map(k => caches.delete(k))))
@@ -47,28 +72,15 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-function fromNetwork(request){
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timeout')), NETWORK_TIMEOUT_MS);
-    fetch(request).then(res => {
-      clearTimeout(timer);
-      if (res && res.ok){
-        const copy = res.clone();
-        caches.open(VERSION).then(c => c.put(request, copy));
-      }
-      resolve(res);
-    }, err => { clearTimeout(timer); reject(err); });
-  });
-}
-
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+self.addEventListener('fetch', event => {
+  const req = event.request, url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  const home = new URL('./', self.location).pathname;
+  if (!url.pathname.startsWith(home)) return;
+  const file = url.pathname.slice(home.length) || 'index.html';
+  const other = url.searchParams.get('v');
+  if (other && 'v' + other.replace(/^v/, '') !== BUILD) return;      // a page from another version fetches its own files
   event.respondWith(
-    fromNetwork(req).catch(() =>
-      caches.match(req, { ignoreSearch: true }).then(hit =>
-        hit || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())
-      )
-    )
+    caches.open(VERSION).then(c => c.match(file)).then(hit => hit || fetch(req))
   );
 });

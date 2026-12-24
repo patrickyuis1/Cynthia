@@ -42,3 +42,5 @@ const EAT = {
       "If you have a medical condition, are pregnant or breastfeeding, or have a history of disordered eating, talk to your GP or a registered dietitian before changing how you eat." ] },
   ],
 };
+
+(window.FIT_FILES = window.FIT_FILES || {})['fuel-data'] = 'v5'; /* end fit v5 */

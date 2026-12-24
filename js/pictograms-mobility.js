@@ -241,3 +241,5 @@
     `),
   });
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['pictograms-mobility'] = 'v5'; /* end fit v5 */

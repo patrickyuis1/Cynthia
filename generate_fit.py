@@ -235,3 +235,10 @@ with open(os.path.join(OUT, 'program-data.js'), 'w') as f:
     json.dump(PROGRAM, f, separators=(',', ':'))
     f.write(';\n')
 print('exercises:', len(LIB), 'weeks:', len(weeks))
+
+# The app only loads files that share one version number, so bump it here.
+import re, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(HERE, 'sw.js')) as f:
+    NEXT = 'v%d' % (int(re.search(r"const BUILD = 'v(\d+)'", f.read()).group(1)) + 1)
+subprocess.run([sys.executable, os.path.join(HERE, 'stamp.py'), NEXT], check=True)

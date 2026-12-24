@@ -58,3 +58,5 @@ const MobilityUI = (function(){
 
   return { init, renderTab, stepsHTML, routineForBlock, routineForSession };
 })();
+
+(window.FIT_FILES = window.FIT_FILES || {})['mobility'] = 'v5'; /* end fit v5 */
